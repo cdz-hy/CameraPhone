@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CameraPhone</string>
+    <string name="notification_channel_name">视频流服务</string>
+    <string name="notification_streaming">正在推流，可在电脑端查看画面</string>
+    <string name="notification_title">CameraPhone 推流中</string>
+    <string name="nav_home">推流</string>
+    <string name="nav_settings">设置</string>
+    <string name="nav_guide">指南</string>
+</resources>
