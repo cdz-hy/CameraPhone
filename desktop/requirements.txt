@@ -1,0 +1,9 @@
+# Lightweight desktop runtime (no OpenCV, no OBS required)
+customtkinter>=5.2.2
+Pillow>=10.0.0
+# Supplies the ffmpeg binary used to decode H.264. The frozen EXE bundles its
+# own copy (see CameraPhoneDesktop.spec), so this is only needed for dev runs.
+imageio-ffmpeg>=0.5.1
+
+# Build only
+pyinstaller>=6.3.0
