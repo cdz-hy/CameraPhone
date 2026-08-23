@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CameraPhone 使用指南</title>
+<style>
+  :root {
+    --bg: #0f1513; --surface: #1b211f; --surface2: #252b29;
+    --text: #dee4e0; --muted: #89938f; --primary: #82d5c6;
+    --border: #3f4945; --code: #303634;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); line-height: 1.7; }
+  header { padding: 36px 28px 20px; border-bottom: 1px solid var(--border); }
+  h1 { margin: 0 0 6px; font-size: 26px; }
+  .sub { color: var(--muted); margin: 0; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px; }
+  section { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; margin-bottom: 16px; }
+  h2 { margin: 0 0 8px; color: var(--primary); font-size: 17px; }
+  ol { padding-left: 1.2em; margin: 8px 0 0; }
+  li { margin-bottom: 8px; }
+  .note { background: var(--surface2); border-left: 3px solid var(--primary); padding: 10px 14px; border-radius: 0 10px 10px 0; color: var(--muted); font-size: 14px; margin: 12px 0 0; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 14px; }
+  th { color: var(--primary); }
+  footer { text-align: center; color: var(--muted); padding: 20px; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CameraPhone 使用指南</h1>
+  <p class="sub">手机变成电脑摄像头，全程点按钮，不用输入命令。</p>
+</header>
+<main>
+
+<section>
+  <h2>只需三步</h2>
+  <ol>
+    <li>手机安装 CameraPhone，打开并允许相机权限</li>
+    <li>手机点「启动服务」</li>
+    <li>电脑打开 CameraPhoneDesktop.exe，点「一键连接」</li>
+  </ol>
+  <div class="note">连接成功后，电脑里会多出摄像头：<strong>CameraPhone Virtual Camera</strong>。在腾讯会议、OBS、哔哩哔哩直播姬、抖音直播伴侣里选择它即可。</div>
+</section>
+
+<section>
+  <h2>USB 数据线（推荐，更稳）</h2>
+  <ol>
+    <li>用数据线连接手机和电脑</li>
+    <li>手机开启「开发者选项 → USB 调试」，弹窗点允许</li>
+    <li>手机 App 点「启动服务」</li>
+    <li>电脑选「USB 数据线」，点「一键连接（USB）」</li>
+  </ol>
+  <p class="note">电脑会自动查找手机并建立通道，不需要复制粘贴任何命令。</p>
+</section>
+
+<section>
+  <h2>无线 Wi-Fi</h2>
+  <ol>
+    <li>手机和电脑连接同一个 Wi-Fi</li>
+    <li>手机 App 点「启动服务」，首页会显示 IP，例如 192.168.1.23</li>
+    <li>电脑选「无线 Wi-Fi」，填入该 IP</li>
+    <li>点「一键连接（无线）」</li>
+  </ol>
+</section>
+
+<section>
+  <h2>在软件里选用</h2>
+  <table>
+    <tr><th>软件</th><th>在哪里选摄像头</th></tr>
+    <tr><td>腾讯会议</td><td>设置 → 视频 → 摄像头</td></tr>
+    <tr><td>OBS Studio</td><td>来源 → 视频采集设备</td></tr>
+    <tr><td>哔哩哔哩直播姬</td><td>摄像头 / 视频源</td></tr>
+    <tr><td>抖音直播伴侣</td><td>摄像头设置</td></tr>
+  </table>
+  <p class="note">列表里选择 <strong>CameraPhone Virtual Camera</strong>。一般<strong>不需要</strong>再安装 OBS。</p>
+</section>
+
+<section>
+  <h2>画质建议</h2>
+  <table>
+    <tr><th>场景</th><th>分辨率</th><th>帧率</th><th>画质滑条</th></tr>
+    <tr><td>开会</td><td>均衡 720p</td><td>30</td><td>60–75</td></tr>
+    <tr><td>直播</td><td>清晰 1080p 或 720p</td><td>30</td><td>80–90</td></tr>
+    <tr><td>卡顿/发热</td><td>流畅 480p</td><td>24</td><td>55–70</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>连不上怎么办</h2>
+  <ol>
+    <li>手机 App 是否已点「启动服务」</li>
+    <li>USB：数据线是否插好，是否允许了 USB 调试</li>
+    <li>无线：是否同一 Wi-Fi，IP 是否填对</li>
+    <li>会议软件里是否选了 CameraPhone Virtual Camera</li>
+    <li>仍不行：退出软件重新打开，手机重启服务后再一键连接</li>
+  </ol>
+</section>
+
+</main>
+<footer>CameraPhone</footer>
+</body>
+</html>
