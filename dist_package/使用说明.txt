@@ -1,0 +1,46 @@
+CameraPhone 使用说明
+====================
+
+【手机】
+1. 安装 CameraPhone-v1.3.4-release.apk
+2. 打开 App，允许「相机」权限
+3. 点「启动服务」
+
+【电脑】
+1. 把 CameraPhoneDesktop.exe 和 CameraPhoneVCam.dll 放在同一个文件夹
+2. 第一次请【右键 → 以管理员身份运行】CameraPhoneDesktop.exe
+   （写入系统注册表，OBS / 腾讯会议才能识别虚拟摄像头）
+3. 选择 USB 或无线，点「一键连接」
+
+【在会议 / 直播软件中使用】
+- 腾讯会议 / OBS / 直播姬中选择：CameraPhone Virtual Camera
+- OBS：来源 → 添加 → 视频采集设备 → 设备选 CameraPhone Virtual Camera
+
+【连接方式】
+USB（推荐）：
+  手机打开 USB 调试，数据线连电脑 → 电脑选「USB 数据线」→ 一键连接
+  （电脑需有 adb / Android USB 驱动）
+
+无线 Wi-Fi：
+  手机和电脑连同一 Wi-Fi → 手机启动服务 → 电脑填手机首页 IP → 一键连接
+  （请只在可信局域网使用；无线无连接密码）
+
+【常见问题】
+1. OBS 里没有这个摄像头？
+   - 先退出 OBS
+   - 管理员运行一次 CameraPhoneDesktop.exe
+   - 再打开 OBS 添加「视频采集设备」
+
+2. 连接失败？
+   - 手机是否已点「启动服务」
+   - USB：是否允许了 USB 调试
+   - 无线：是否同一 Wi-Fi、IP 是否填对
+
+3. 画面卡顿？
+   - 优先用 H.264 + USB
+   - 无线建议 720p、画质 60–70
+
+4. 点窗口关闭？
+   - 会弹出「最小化 / 退出程序」；最小化后推流继续
+
+版本：1.3.4
