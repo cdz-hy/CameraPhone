@@ -1,0 +1,29 @@
+# Build
+**/build/
+**/.gradle/
+**/.idea/
+**/.cxx/
+*.iml
+local.properties
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Misc
+*.log
+.DS_Store
+Thumbs.db
+
+# Packaged binaries (build locally or download from Releases)
+desktop/dist/
+desktop/build/
+desktop/camera.ico
+desktop/_ref_icon.png
+CameraPhone-v*.zip
+android/app/build/
+android/.gradle/
+android/app/release/
+*.dll
