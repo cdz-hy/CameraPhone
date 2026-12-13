@@ -4,3 +4,5 @@ EXPORTS
     DllCanUnloadNow PRIVATE
     DllRegisterServer PRIVATE
     DllUnregisterServer PRIVATE
+    cp_nv12_to_rgb24_resize
+    cp_transform_nv12

@@ -4,12 +4,13 @@ cd /d "%~dp0"
 set GXX=D:\MinGW\MinGW-w64\mingw64\bin\g++.exe
 if not exist "%GXX%" set GXX=g++
 
-echo Building CameraPhoneVCam.dll ...
-"%GXX%" -shared -municode -O2 -std=c++17 ^
+echo Building CameraPhoneVCam.dll (pure static, zero external MinGW deps) ...
+"%GXX%" -shared -municode -O3 -std=c++17 ^
   -o CameraPhoneVCam.dll ^
   CameraPhoneVCam.cpp CameraPhoneVCam.def ^
-  -lole32 -loleaut32 -lstrmiids -luuid -ladvapi32 -luser32 ^
-  -static-libgcc -static-libstdc++ -Wl,--enable-stdcall-fixup
+  -static -static-libgcc -static-libstdc++ ^
+  -lole32 -loleaut32 -lstrmiids -luuid -ladvapi32 -luser32 -lwinmm ^
+  -Wl,--enable-stdcall-fixup
 if errorlevel 1 (
   echo Build failed.
   exit /b 1
