@@ -16,6 +16,12 @@
 
 ---
 
+## 界面预览
+
+| 电脑端（Windows 监控台） | 手机端（Android 推流端） |
+| :--: | :--: |
+| <img src="images/pc.png" alt="CameraPhone 电脑端界面" height="360" /> | <img src="images/android.jpg" alt="CameraPhone 手机端界面" height="360" /> |
+
 ## 功能
 
 | | |
