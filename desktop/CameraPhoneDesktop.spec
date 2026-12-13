@@ -17,6 +17,9 @@ if vcam_dll.exists():
 icon_ico = desktop / "camera.ico"
 if icon_ico.exists():
     datas.append((str(icon_ico), "."))
+icons_dir = desktop / "camphone_desktop" / "assets" / "icons"
+if icons_dir.exists():
+    datas.append((str(icons_dir), "camphone_desktop/assets/icons"))
 
 # H.264 decoding shells out to ffmpeg. Bundle it so the EXE stays self-contained;
 # h264_decoder.find_ffmpeg() looks for it in sys._MEIPASS and beside the EXE.
@@ -39,6 +42,7 @@ hiddenimports = [
     "PIL._tkinter_finder",
     "camphone_desktop",
     "camphone_desktop.app",
+    "camphone_desktop.icons",
     "camphone_desktop.receiver",
     "camphone_desktop.protocol",
     "camphone_desktop.settings",
@@ -52,9 +56,11 @@ excludes = [
     "cv2", "opencv", "matplotlib", "scipy", "pandas", "torch",
     "tensorflow", "IPython", "jupyter", "notebook", "pytest",
     "unittest", "pydoc", "doctest", "lib2to3", "test",
-    "tkinter.test", "numpy.f2py",
+    "tkinter.test", "numpy", "numpy.f2py", "mkl", "mkl_fft",
+    "PyQt5", "PyQt6", "PySide2", "PySide6", "PIL.ImageQt",
+    "tornado", "zmq", "babel", "lxml", "cryptography", "win32com",
     # ffmpeg is shipped as a data file; pulling in imageio_ffmpeg would
-    # duplicate the same 84MB binary a second time.
+    # duplicate the same binary a second time.
     "imageio_ffmpeg", "imageio",
 ]
 
@@ -71,6 +77,13 @@ a = Analysis(
     noarchive=False,
 )
 
+# Strip accidental Intel MKL / OpenBLAS / Qt bloat if pulled in via Anaconda hooks.
+_DROP_BIN_PREFIXES = ("mkl_", "libiomp", "libopenblas", "qt5", "qt6", "pyside", "pyqt")
+a.binaries = [
+    b for b in a.binaries
+    if not Path(b[0]).name.lower().startswith(_DROP_BIN_PREFIXES)
+]
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(
@@ -83,7 +96,7 @@ exe = EXE(
     name="CameraPhoneDesktop",
     debug=False,
     bootloader_ignore_signals=False,
-    strip=True,
+    strip=False,
     upx=True,
     # UPX on an 84MB ffmpeg is slow and can corrupt it.
     upx_exclude=["ffmpeg.exe", "ffmpeg-win-x86_64-v7.1.exe"],

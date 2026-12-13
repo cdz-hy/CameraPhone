@@ -28,7 +28,8 @@ TYPE_SETTINGS = 0x60
 CODEC_MJPEG = 0x00
 CODEC_H264 = 0x01
 
-MAX_PAYLOAD = 32 * 1024 * 1024
+MAX_PAYLOAD = 16 * 1024 * 1024
+MAX_CONTROL_PAYLOAD = 1024 * 1024
 
 HEADER_SIZE = 9
 HEARTBEAT_INTERVAL_S = 3.0
@@ -64,7 +65,7 @@ class SocketReader:
 
     def recv_exact(self, sock: socket.socket, n: int) -> bytes:
         while len(self._buf) < n:
-            chunk = sock.recv(max(4096, n - len(self._buf)))
+            chunk = sock.recv(max(65536, n - len(self._buf)))
             if not chunk:
                 raise ConnectionError("socket closed")
             self._buf.extend(chunk)
@@ -77,7 +78,8 @@ class SocketReader:
         if header[:4] != MAGIC:
             raise ProtocolError("invalid magic")
         msg_type, length = struct.unpack(">BI", header[4:9])
-        if length < 0 or length > MAX_PAYLOAD:
+        limit = MAX_PAYLOAD if msg_type == TYPE_VIDEO_FRAME else MAX_CONTROL_PAYLOAD
+        if length < 0 or length > limit:
             raise ProtocolError(f"invalid payload length: {length}")
         payload = self.recv_exact(sock, length) if length else b""
         return Message(type=msg_type, payload=payload)

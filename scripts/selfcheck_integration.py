@@ -8,8 +8,8 @@ import threading
 import time
 from pathlib import Path
 
-import cv2
-import numpy as np
+import io
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1] / "desktop"
 sys.path.insert(0, str(ROOT))
@@ -47,12 +47,12 @@ def read_msg(sock: socket.socket) -> tuple[int, bytes]:
 
 
 def make_jpeg(index: int, w: int, h: int) -> bytes:
-    img = np.zeros((h, w, 3), dtype=np.uint8)
-    img[:] = (40, 50, 60)
-    cv2.putText(img, f"TEST {index}", (30, h // 2), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (200, 220, 210), 2)
-    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
-    assert ok
-    return buf.tobytes()
+    img = Image.new("RGB", (w, h), (40, 50, 60))
+    draw = ImageDraw.Draw(img)
+    draw.text((30, max(0, h // 2 - 10)), f"TEST {index}", fill=(200, 220, 210))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=70)
+    return buf.getvalue()
 
 
 def run_server(

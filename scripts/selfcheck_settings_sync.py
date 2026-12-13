@@ -49,6 +49,7 @@ def fake_app(settings: AppSettings | None = None) -> App:
     s.quality_slider = SimpleNamespace(get=lambda: 65)
     s.auto_vcam_var = SimpleNamespace(get=lambda: False)
     s.auto_adapt_var = SimpleNamespace(get=lambda: True)
+    s.hide_preview_var = SimpleNamespace(get=lambda: False)
     s.res_var = SimpleNamespace(get=lambda: "均衡 720p")
     s.codec_var = SimpleNamespace(get=lambda: "硬件 H.264（推荐）")
     s.bitrate_var = SimpleNamespace(get=lambda: "6000")
