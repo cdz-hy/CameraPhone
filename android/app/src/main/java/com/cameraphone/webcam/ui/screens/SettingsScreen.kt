@@ -72,7 +72,7 @@ fun SettingsScreen() {
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            "参数在电脑端发起连接后立即生效",
+            "参数修改后实时生效，推流中自动同步到电脑端",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -204,7 +204,7 @@ fun SettingsScreen() {
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "720p 有线建议 12–20Mbps，无线 6–10Mbps。码率越高越清晰，弱网下更容易卡顿。",
+                    "1080p60 有线推荐 16–24 Mbps，无线推荐 8–12 Mbps。码率越高画面越细腻。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -329,7 +329,7 @@ fun SettingsScreen() {
                 Icon(Icons.Outlined.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    "在腾讯会议 / OBS 中选择 CameraPhone Virtual Camera。若列表为空，请在电脑端点「启用虚拟摄像头」（必要时以管理员身份运行一次）。",
+                    "在 OBS Studio / B站直播姬 / 抖音直播伴侣 / 腾讯会议 / 钉钉 / 微信 / QQ 中选择「CameraPhone Virtual Camera」。若设备列表为空，请在电脑端点击「管理员修复注册」后重启目标软件。",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

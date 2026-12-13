@@ -12,8 +12,8 @@ android {
         applicationId = "com.cameraphone.webcam"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.3.4"
+        versionCode = 11
+        versionName = "1.5.0"
     }
 
     buildTypes {
@@ -45,6 +45,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {

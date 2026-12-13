@@ -23,6 +23,9 @@ import androidx.camera.core.ExtendableBuilder
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -63,6 +66,8 @@ class CameraController(
     // Reused encode scratch buffers (single analysis thread).
     private var nv21Buf: ByteArray = ByteArray(0)
     private var workBuf: ByteArray = ByteArray(0)
+    private var vRowScratch: ByteArray = ByteArray(0)
+    private var uRowScratch: ByteArray = ByteArray(0)
     private var jpegOut = ByteArrayOutputStream(256 * 1024)
 
     @Volatile private var jpegQuality = 80
@@ -86,6 +91,10 @@ class CameraController(
     @Volatile private var bitrateKbps = 4000
     private var encoder: H264Encoder? = null
     private val encoderExecutor = Executors.newSingleThreadExecutor()
+    private val encoderLock = Any()
+    private val bindGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var fallbackRunnable: Runnable? = null
 
     var onFpsChanged: ((Int) -> Unit)? = null
     var onError: ((String) -> Unit)? = null
@@ -130,6 +139,23 @@ class CameraController(
         previewView = view
     }
 
+    fun detachPreview(view: androidx.camera.view.PreviewView? = null) {
+        if (view == null || previewView === view) {
+            previewView = null
+            val prev = preview
+            if (prev != null) {
+                val clear = Runnable {
+                    runCatching { prev.setSurfaceProvider(null) }
+                }
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    clear.run()
+                } else {
+                    mainHandler.post(clear)
+                }
+            }
+        }
+    }
+
     fun hasCameraPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             context, Manifest.permission.CAMERA
@@ -168,8 +194,10 @@ class CameraController(
             return
         }
 
+        val gen = bindGeneration.incrementAndGet()
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
+            if (bindGeneration.get() != gen) return@addListener
             try {
                 val provider = providerFuture.get()
                 cameraProvider = provider
@@ -202,9 +230,11 @@ class CameraController(
         height: Int,
         fps: Int
     ) {
+        val gen = bindGeneration.incrementAndGet()
         lastOwner = lifecycleOwner
         currentWidth = width
         currentHeight = height
+        cancelFallback()
         provider.unbindAll()
         stopEncoder()
 
@@ -221,15 +251,24 @@ class CameraController(
         val fpsRange = fixedFpsRangeFor(fps)
         val effectiveFps = fpsRange?.upper ?: fps
         val encoderPreviewBuilder = Preview.Builder()
-            .setTargetResolution(targetSize)
+            .setResolutionSelector(buildResolutionSelector(targetSize))
             .setTargetRotation(displayRotation())
-        applyFpsRange(encoderPreviewBuilder, fpsRange)
+        applyLowLatencyCapture(encoderPreviewBuilder, fpsRange)
         val encoderPreview = encoderPreviewBuilder.build()
 
         // Rejected by CameraX when it cannot share the camera; not fatal.
+        // Match the encoder's aspect ratio + FPS range so dual-preview never forces
+        // CameraX to fall back from 16:9 (1920x1080) to 4:3 (1600x1200) or clamp 60fps.
+        val uiTargetSize = if (targetSize.width > 1280) {
+            Size(1280, (1280 * targetSize.height) / targetSize.width.coerceAtLeast(1))
+        } else {
+            targetSize
+        }
         val uiPreview = if (previewEnabled && previewView != null) {
             Preview.Builder()
+                .setResolutionSelector(buildResolutionSelector(uiTargetSize))
                 .setTargetRotation(displayRotation())
+                .also { applyFpsRange(it, fpsRange) }
                 .build()
                 .also { p -> previewView?.let { p.setSurfaceProvider(it.surfaceProvider) } }
         } else {
@@ -243,6 +282,10 @@ class CameraController(
             // provideSurface may be called from any thread; build the codec off the
             // main thread so the camera session is not blocked on MediaCodec setup.
             encoderExecutor.execute {
+                if (bindGeneration.get() != gen) {
+                    runCatching { request.willNotProvideSurface() }
+                    return@execute
+                }
                 val w = request.resolution.width
                 val h = request.resolution.height
                 val enc = H264Encoder(w, h, effectiveFps, bitrateKbps) { data, pts, key, fw, fh ->
@@ -255,7 +298,19 @@ class CameraController(
                     runCatching { request.willNotProvideSurface() }
                     return@execute
                 }
-                encoder = enc
+                val surface = synchronized(encoderLock) {
+                    if (bindGeneration.get() != gen) {
+                        null
+                    } else {
+                        encoder = enc
+                        enc.inputSurface
+                    }
+                }
+                if (surface == null) {
+                    runCatching { enc.stop() }
+                    runCatching { request.willNotProvideSurface() }
+                    return@execute
+                }
                 encoderStarted.set(true)
                 currentWidth = w
                 currentHeight = h
@@ -263,7 +318,7 @@ class CameraController(
                 enc.startDrain()
                 enc.requestKeyFrame()
                 Log.i(tag, "h264 surface ${w}x$h")
-                request.provideSurface(enc.inputSurface!!, encoderExecutor) { }
+                request.provideSurface(surface, encoderExecutor) { }
             }
         }
 
@@ -280,8 +335,8 @@ class CameraController(
         camera = useCases
         // Do NOT await on the main thread: the SurfaceRequest callback is also
         // posted to the main executor and would deadlock the latch.
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (!encoderStarted.get() && useH264 && active.get()) {
+        val fallback = Runnable {
+            if (bindGeneration.get() == gen && !encoderStarted.get() && useH264 && active.get()) {
                 Log.e(tag, "h264 encoder unavailable, falling back to MJPEG")
                 useH264 = false
                 onError?.invoke("硬件 H.264 不可用，已回退 MJPEG")
@@ -291,7 +346,9 @@ class CameraController(
                     Log.e(tag, "mjpeg fallback bind failed", e)
                 }
             }
-        }, 2000)
+        }
+        fallbackRunnable = fallback
+        mainHandler.postDelayed(fallback, 2000)
         applyFlash(wantFlash)
         Log.i(
             tag,
@@ -340,9 +397,16 @@ class CameraController(
             val available = manager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                 ?: return null
-            val fixed = available.filter { it.lower == it.upper }
-            fixed.firstOrNull { it.upper == fps }
-                ?: fixed.minByOrNull { kotlin.math.abs(it.upper - fps) }
+            // 1. Exact fixed range [fps, fps] (e.g. [60, 60] or [30, 30])
+            available.firstOrNull { it.lower == fps && it.upper == fps }
+                // 2. Variable range reaching target fps with highest lower bound (e.g. [30, 60] for 60fps)
+                ?: available.filter { it.upper == fps }.maxByOrNull { it.lower }
+                // 3. Fixed range closest to requested fps
+                ?: available.filter { it.lower == it.upper }.minByOrNull { kotlin.math.abs(it.upper - fps) }
+                // 4. Any range that can reach target fps
+                ?: available.filter { it.upper >= fps }.minByOrNull { it.upper }
+                // 5. Maximum available fps on this sensor
+                ?: available.maxByOrNull { it.upper }
         } catch (e: Exception) {
             Log.w(tag, "frame-rate range lookup failed", e)
             null
@@ -361,9 +425,78 @@ class CameraController(
         }
     }
 
+    /**
+     * Build a CameraX [ResolutionSelector] that strictly prefers the requested
+     * aspect ratio (e.g. 16:9 1920x1080 over 4:3 1600x1200) and picks the closest
+     * supported sensor size, preventing CameraX from silently falling back to 4:3.
+     */
+    private fun buildResolutionSelector(target: Size): ResolutionSelector {
+        val targetLong = maxOf(target.width, target.height)
+        val targetShort = minOf(target.width, target.height).coerceAtLeast(1)
+        val targetRatio = targetLong.toDouble() / targetShort.toDouble()
+        val is16by9 = kotlin.math.abs(targetRatio - 16.0 / 9.0) < 0.08
+        val aspectStrategy = if (is16by9) {
+            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        } else {
+            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        }
+        val resStrategy = ResolutionStrategy(
+            target,
+            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+        )
+        val targetArea = target.width.toLong() * target.height.toLong()
+        return ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspectStrategy)
+            .setResolutionStrategy(resStrategy)
+            .setResolutionFilter { supportedSizes, _ ->
+                val sameAspect = supportedSizes.filter { s ->
+                    val sl = maxOf(s.width, s.height)
+                    val ss = minOf(s.width, s.height)
+                    ss > 0 && kotlin.math.abs(sl.toDouble() / ss.toDouble() - targetRatio) < 0.05
+                }
+                val pool = sameAspect.ifEmpty { supportedSizes }
+                pool.sortedBy { s ->
+                    kotlin.math.abs(s.width.toLong() * s.height.toLong() - targetArea)
+                }
+            }
+            .build()
+    }
+
+    /**
+     * Minimize ISP buffering latency while preserving native optical/ISP sharpness:
+     * disable electronic video stabilization (EIS buffers 3-6 frames = 50-100ms
+     * and crops/softens the image), pin sensor FPS, and enable smooth continuous
+     * video autofocus. Do NOT force EDGE_MODE_FAST or NOISE_REDUCTION_MODE_FAST,
+     * which disable flagship ISP detail enhancement and visibly blur fine text.
+     */
+    private fun applyLowLatencyCapture(builder: ExtendableBuilder<*>, range: Range<Int>?) {
+        applyFpsRange(builder, range)
+        val ext = Camera2Interop.Extender(builder)
+        runCatching {
+            ext.setCaptureRequestOption(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            )
+        }
+        runCatching {
+            ext.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+            )
+        }
+    }
+
+    private fun cancelFallback() {
+        fallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        fallbackRunnable = null
+    }
+
     private fun stopEncoder() {
-        val enc = encoder
-        encoder = null
+        val enc = synchronized(encoderLock) {
+            val current = encoder
+            encoder = null
+            current
+        }
         enc?.stop()
     }
 
@@ -374,9 +507,12 @@ class CameraController(
         height: Int,
         fps: Int
     ) {
+        bindGeneration.incrementAndGet()
         lastOwner = lifecycleOwner
         currentWidth = width
         currentHeight = height
+        cancelFallback()
+        stopEncoder()
         provider.unbindAll()
         val selector = if (facing == CameraFacing.FRONT) {
             CameraSelector.DEFAULT_FRONT_CAMERA
@@ -397,9 +533,10 @@ class CameraController(
         }
 
         val targetSize = pickClosestSize(width, height)
-        // Soft cap for the software path: 848x480 encodes ~4x faster than 720p
-        // and is what actually gets ~30fps on mid-range SoCs.
-        val mjpegCap = if (!useH264 && autoAdapt) Size(848, 480) else null
+        // Soft cap for the software MJPEG path when auto-adapt is enabled: 1280x720
+        // balances sharpness with fast bulk-copy YUV->JPEG encoding; slower SoCs still
+        // auto-step down cleanly via maybeDownscale().
+        val mjpegCap = if (!useH264 && autoAdapt) Size(1280, 720) else null
         val analysisSize = if (mjpegCap != null &&
             targetSize.width * targetSize.height > mjpegCap.width * mjpegCap.height
         ) {
@@ -408,13 +545,12 @@ class CameraController(
             targetSize
         }
         val analysisBuilder = ImageAnalysis.Builder()
-            .setTargetResolution(analysisSize)
+            .setResolutionSelector(buildResolutionSelector(analysisSize))
+            .setTargetRotation(displayRotation())
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-        // Pinning the sensor here means the analyzer is handed frames at the rate
-        // we intend to send rather than at the camera's default and then thrown
-        // away by the pacing check -- same output, less wasted conversion work.
-        applyFpsRange(analysisBuilder, fixedFpsRangeFor(fps))
+        // Pin sensor FPS and disable EIS latency buffer on MJPEG capture too.
+        applyLowLatencyCapture(analysisBuilder, fixedFpsRangeFor(fps))
         val analysisUseCase = analysisBuilder.build()
 
         analysisUseCase.setAnalyzer(analysisExecutor) { imageProxy ->
@@ -551,25 +687,36 @@ class CameraController(
             return
         }
         val fps = measuredFps
-        // Software JPEG: 720p rarely holds 30fps. Trigger sooner and go lower.
-        if (fps in 1 until 18 && currentWidth * currentHeight > 640 * 480) {
+        // Software JPEG: step down cleanly if sustained FPS is low, and guard against
+        // rebinding to the exact same resolution (e.g. 853x480 snapping back to 854x480).
+        if (fps in 1 until 18 && currentWidth * currentHeight > 640 * 360) {
             lowFpsTicks++
             if (lowFpsTicks >= 2) {
                 lowFpsTicks = 0
+                val curMin = minOf(currentWidth, currentHeight)
                 val newH = when {
-                    currentHeight > 480 -> 480
-                    currentHeight > 360 -> 360
-                    else -> 240
+                    curMin > 720 -> 720
+                    curMin > 480 -> 480
+                    curMin > 360 -> 360
+                    else -> return
                 }
                 val newW = (newH * 16) / 9
-                Log.i(tag, "low fps=$fps, downscale to ${newW}x$newH")
+                val nextSize = pickClosestSize(newW, newH)
+                if (nextSize.width.toLong() * nextSize.height.toLong() >=
+                    currentWidth.toLong() * currentHeight.toLong()
+                ) {
+                    return
+                }
+                Log.i(tag, "low fps=$fps, downscale to ${nextSize.width}x${nextSize.height}")
                 val owner = lastOwner ?: return
                 val provider = cameraProvider ?: return
-                currentWidth = newW
-                currentHeight = newH
+                currentWidth = nextSize.width
+                currentHeight = nextSize.height
+                val curGen = bindGeneration.get()
                 ContextCompat.getMainExecutor(context).execute {
+                    if (bindGeneration.get() != curGen || !active.get()) return@execute
                     try {
-                        bindCamera(provider, owner, newW, newH, targetFps)
+                        bindCamera(provider, owner, nextSize.width, nextSize.height, targetFps)
                         active.set(true)
                     } catch (e: Exception) {
                         Log.w(tag, "downscale rebind failed", e)
@@ -623,7 +770,9 @@ class CameraController(
     }
 
     fun stop() {
+        bindGeneration.incrementAndGet()
         active.set(false)
+        cancelFallback()
         stopEncoder()
         // Callers reach here from StreamServer coroutines (background threads), but
         // CameraX requires unbind on the main thread -- otherwise it throws
@@ -646,7 +795,17 @@ class CameraController(
         camera = null
         preview = null
         analysis = null
+        lastOwner = null
         measuredFps = 0
+        runCatching {
+            analysisExecutor.execute {
+                nv21Buf = ByteArray(0)
+                workBuf = ByteArray(0)
+                vRowScratch = ByteArray(0)
+                uRowScratch = ByteArray(0)
+                jpegOut = ByteArrayOutputStream(1024)
+            }
+        }
     }
 
     fun release() {
@@ -720,17 +879,40 @@ class CameraController(
             }
         }
 
-        // NV21 chroma (VU interleaved). Fast path: pixelStride==2 common on many devices.
+        // NV21 chroma (VU interleaved). Bulk-copy each chroma row into JVM scratch arrays
+        // to avoid per-pixel DirectByteBuffer JNI overhead (~5-10x faster than get(idx)).
         val chromaHeight = height / 2
         val chromaWidth = width / 2
         var offset = yPos
-        if (vPixelStride == 2 && uPixelStride == 2) {
+        if (vPixelStride == 2 && uPixelStride == 2 && chromaWidth > 0) {
+            val rowBytes = (chromaWidth - 1) * 2 + 1
+            if (vRowScratch.size < rowBytes) vRowScratch = ByteArray(rowBytes)
+            if (uRowScratch.size < rowBytes) uRowScratch = ByteArray(rowBytes)
             for (row in 0 until chromaHeight) {
                 val vRow = row * vRowStride
                 val uRow = row * uRowStride
+                vBuffer.position(vRow)
+                vBuffer.get(vRowScratch, 0, rowBytes)
+                uBuffer.position(uRow)
+                uBuffer.get(uRowScratch, 0, rowBytes)
+                var srcIdx = 0
                 for (col in 0 until chromaWidth) {
-                    nv21[offset++] = vBuffer.get(vRow + col * 2)
-                    nv21[offset++] = uBuffer.get(uRow + col * 2)
+                    nv21[offset++] = vRowScratch[srcIdx]
+                    nv21[offset++] = uRowScratch[srcIdx]
+                    srcIdx += 2
+                }
+            }
+        } else if (vPixelStride == 1 && uPixelStride == 1 && chromaWidth > 0) {
+            if (vRowScratch.size < chromaWidth) vRowScratch = ByteArray(chromaWidth)
+            if (uRowScratch.size < chromaWidth) uRowScratch = ByteArray(chromaWidth)
+            for (row in 0 until chromaHeight) {
+                vBuffer.position(row * vRowStride)
+                vBuffer.get(vRowScratch, 0, chromaWidth)
+                uBuffer.position(row * uRowStride)
+                uBuffer.get(uRowScratch, 0, chromaWidth)
+                for (col in 0 until chromaWidth) {
+                    nv21[offset++] = vRowScratch[col]
+                    nv21[offset++] = uRowScratch[col]
                 }
             }
         } else {
@@ -748,7 +930,8 @@ class CameraController(
         var pixelsLen = need
         val rotation = ((rotationDegrees % 360) + 360) % 360
         if (rotation != 0) {
-            val rotated = rotateNv21InPlace(pixels, width, height, rotation)
+            val scratch = ensureWork(need)
+            val rotated = rotateNv21Into(pixels, scratch, width, height, rotation)
             pixels = rotated.first
             pixelsLen = rotated.second
             outWidth = rotated.third
@@ -779,18 +962,19 @@ class CameraController(
  */
 private const val ROTATE_TILE = 64
 
-/** Rotate NV21 clockwise using a reusable work buffer. Returns (data, usedLen, w, h). */
-private fun rotateNv21InPlace(
+/** Rotate NV21 clockwise into a reusable [out] buffer (zero per-frame heap allocation). */
+private fun rotateNv21Into(
     nv21: ByteArray,
+    out: ByteArray,
     width: Int,
     height: Int,
     degrees: Int
 ): Quad<ByteArray, Int, Int, Int> {
-    if (degrees == 0) return Quad(nv21, nv21.size, width, height)
+    val usedLen = width * height + (width / 2) * (height / 2) * 2
+    if (degrees == 0) return Quad(nv21, usedLen, width, height)
     val swap = degrees == 90 || degrees == 270
     val newW = if (swap) height else width
     val newH = if (swap) width else height
-    val out = ByteArray(nv21.size)
     val ySize = width * height
 
     when (degrees) {
@@ -903,7 +1087,7 @@ private fun rotateNv21InPlace(
             }
         }
     }
-    return Quad(out, nv21.size, newW, newH)
+    return Quad(out, usedLen, newW, newH)
 }
 
 /** Horizontal mirror of NV21 in place. */

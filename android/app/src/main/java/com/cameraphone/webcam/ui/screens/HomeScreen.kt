@@ -12,6 +12,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,12 +34,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cable
+import androidx.compose.material.icons.outlined.Cameraswitch
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.Hd
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NetworkWifi
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
@@ -47,17 +51,17 @@ import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,9 +77,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -85,13 +89,24 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.cameraphone.webcam.BuildConfig
 import com.cameraphone.webcam.WebcamApp
 import com.cameraphone.webcam.camera.CameraSession
 import com.cameraphone.webcam.data.CameraFacing
 import com.cameraphone.webcam.service.MainActivityLifecycleOwner
 import com.cameraphone.webcam.service.ServiceState
 import com.cameraphone.webcam.service.StreamService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private data class QualityPreset(
+    val label: String,
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val bitrateKbps: Int
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -101,34 +116,46 @@ fun HomeScreen() {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val settingsRepo = remember { (context.applicationContext as WebcamApp).settingsRepository }
-    val settings by settingsRepo.settingsFlow.collectAsState(
-        initial = null
-    )
+    val settings by settingsRepo.settingsFlow.collectAsState(initial = null)
     val serviceState by StreamService.state.collectAsState()
 
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
-    var cameraReady by remember { mutableStateOf(false) }
+    var copiedTag by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(Unit) {
-        MainActivityLifecycleOwner.current = lifecycleOwner
-        StreamService.lifecycleOwnerProvider = { lifecycleOwner }
+    DisposableEffect(previewView) {
+        val currentPreview = previewView
         onDispose {
-            if (MainActivityLifecycleOwner.current === lifecycleOwner) {
-                MainActivityLifecycleOwner.current = null
+            if (currentPreview != null) {
+                CameraSession.detachPreview(currentPreview)
             }
         }
     }
 
+    LaunchedEffect(copiedTag) {
+        if (copiedTag != null) {
+            delay(1800)
+            copiedTag = null
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
+        val ownerRef = java.lang.ref.WeakReference(lifecycleOwner)
+        MainActivityLifecycleOwner.current = lifecycleOwner
+        StreamService.lifecycleOwnerProvider = { ownerRef.get() }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 MainActivityLifecycleOwner.current = lifecycleOwner
-                StreamService.lifecycleOwnerProvider = { lifecycleOwner }
+                StreamService.lifecycleOwnerProvider = { ownerRef.get() }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            if (MainActivityLifecycleOwner.current === lifecycleOwner) {
+                MainActivityLifecycleOwner.current = null
+                StreamService.lifecycleOwnerProvider = null
+            }
+            CameraSession.detachPreview(previewView)
         }
     }
 
@@ -136,6 +163,7 @@ fun HomeScreen() {
         context, Manifest.permission.CAMERA
     ) == PackageManager.PERMISSION_GRANTED
     val previewEnabled = settings?.previewEnabled ?: true
+    val flashOn = settings?.flash ?: false
 
     LaunchedEffect(hasCameraPermission, serviceState.streaming, settings, previewView, previewEnabled) {
         if (!hasCameraPermission) return@LaunchedEffect
@@ -143,12 +171,10 @@ fun HomeScreen() {
         CameraSession.setPreviewEnabled(previewEnabled)
         if (previewEnabled && previewView != null) {
             CameraSession.attachPreview(previewView!!)
-            cameraReady = true
             if (!serviceState.streaming) {
                 settings?.let { CameraSession.startPreview(lifecycleOwner, it) }
             }
         } else if (!previewEnabled && !serviceState.streaming) {
-            // Fully stop camera when idle and preview is off to save power.
             CameraSession.stop()
         }
     }
@@ -157,32 +183,94 @@ fun HomeScreen() {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(
-            text = "CameraPhone",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        Text(
-            text = "把手机摄像头变成电脑摄像头",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        // Compact studio header row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "CameraPhone",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "1080P 60FPS 超低延迟虚拟摄像头",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-        // Preview
+            // Live service pill
+            val pillBg = when {
+                serviceState.streaming -> Color(0xFFEF4444)
+                serviceState.serverRunning -> MaterialTheme.colorScheme.primaryContainer
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            }
+            val pillFg = when {
+                serviceState.streaming -> Color.White
+                serviceState.serverRunning -> MaterialTheme.colorScheme.onPrimaryContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = pillBg
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(pillFg)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            serviceState.streaming -> "LIVE ${serviceState.measuredFps} FPS"
+                            serviceState.serverRunning -> "待连接"
+                            else -> "未启动"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = pillFg
+                    )
+                }
+            }
+        }
+
+        // Cinema Viewfinder Card (compact 16:10 so Start CTA & Connection card stay above the fold!)
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
-            )
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF070B0A))
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(3f / 4f)
+                    .aspectRatio(16f / 10f)
             ) {
                 if (hasCameraPermission && previewEnabled) {
                     AndroidView(
@@ -198,30 +286,31 @@ fun HomeScreen() {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(24.dp),
+                            .padding(20.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
                             Icons.Outlined.VideocamOff,
                             contentDescription = null,
-                            modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            modifier = Modifier.size(40.dp),
+                            tint = Color(0xFF8BA39D)
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text(
-                            "本地预览已关闭（省电）",
+                            "本地预览已关闭（省电模式）",
                             textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFE5F0EC)
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            if (serviceState.streaming) "电脑端仍在接收画面" else "开启预览可实时取景",
+                            if (serviceState.streaming) "电脑端正在全速接收实时画面" else "点击下方按钮可重新开启取景",
                             textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = Color(0xFF8BA39D)
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(12.dp))
                         FilledTonalButton(onClick = {
                             scope.launch {
                                 settingsRepo.update { it.copy(previewEnabled = true) }
@@ -234,87 +323,137 @@ fun HomeScreen() {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(24.dp),
+                            .padding(20.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
                             Icons.Outlined.VideocamOff,
                             contentDescription = null,
-                            modifier = Modifier.size(48.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            modifier = Modifier.size(40.dp),
+                            tint = Color(0xFF8BA39D)
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             "需要相机权限才能预览与推流",
                             textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFE5F0EC)
                         )
                     }
                 }
 
-                // Status overlay
+                // Floating top-left HUD specs badge
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.Black.copy(alpha = 0.58f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(12.dp)
+                        .padding(10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (serviceState.streaming) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline
+                                    if (serviceState.streaming) Color(0xFFEF4444)
+                                    else Color(0xFF10B981)
                                 )
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
+                        val resText = "${settings?.width ?: 1920}×${settings?.height ?: 1080}"
+                        val fpsText = "${settings?.fps ?: 60}fps"
+                        val codecText = settings?.codec ?: "H264"
                         Text(
                             text = if (serviceState.streaming) {
-                                "推流中  ${serviceState.measuredFps} FPS"
+                                "推流中 · ${serviceState.measuredFps} FPS · $codecText"
                             } else {
-                                "预览  ${settings?.width ?: "-"}x${settings?.height ?: "-"}"
+                                "$resText · $fpsText · $codecText"
                             },
-                            color = androidx.compose.ui.graphics.Color.White,
-                            style = MaterialTheme.typography.labelMedium
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
 
-                // Camera switch + flash + preview toggle
+                // Floating top-right camera label badge
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.Black.copy(alpha = 0.52f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = if (settings?.camera == CameraFacing.FRONT) "前置镜头" else "后置主摄",
+                        color = Color.White.copy(alpha = 0.92f),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+
+                // Floating bottom-right frosted viewfinder controls (Flash + Preview + Switch)
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(12.dp),
+                        .padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val iconScale by animateFloatAsState(
-                        targetValue = if (serviceState.streaming) 0.92f else 1f,
+                        targetValue = if (serviceState.streaming) 0.94f else 1f,
                         animationSpec = spring(),
                         label = "iconScale"
                     )
-                    FilledTonalIconButton(
+                    val hudBtnColors = IconButtonDefaults.iconButtonColors(
+                        containerColor = Color.Black.copy(alpha = 0.55f),
+                        contentColor = Color.White
+                    )
+                    // Torch / flashlight quick toggle
+                    IconButton(
                         onClick = {
                             scope.launch {
-                                settingsRepo.update {
-                                    it.copy(previewEnabled = !(it.previewEnabled))
-                                }
+                                val nextFlash = !(settings?.flash ?: false)
+                                settingsRepo.update { it.copy(flash = nextFlash) }
+                                CameraSession.setFlash(nextFlash)
                             }
                         },
+                        colors = if (flashOn) {
+                            IconButtonDefaults.iconButtonColors(
+                                containerColor = Color(0xFF10B981),
+                                contentColor = Color(0xFF031C15)
+                            )
+                        } else hudBtnColors,
+                        modifier = Modifier.scale(iconScale)
+                    ) {
+                        Icon(
+                            if (flashOn) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                            contentDescription = if (flashOn) "关闭补光灯" else "开启补光灯",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    // Preview toggle (battery saver)
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                settingsRepo.update { it.copy(previewEnabled = !it.previewEnabled) }
+                            }
+                        },
+                        colors = hudBtnColors,
                         modifier = Modifier.scale(iconScale)
                     ) {
                         Icon(
                             if (previewEnabled) Icons.Outlined.Videocam else Icons.Outlined.VideocamOff,
-                            contentDescription = if (previewEnabled) "关闭预览" else "开启预览"
+                            contentDescription = if (previewEnabled) "关闭预览" else "开启预览",
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    FilledTonalIconButton(
+                    // Camera facing switch
+                    IconButton(
                         onClick = {
                             scope.launch {
                                 val next = if (settings?.camera == CameraFacing.FRONT) {
@@ -332,162 +471,213 @@ fun HomeScreen() {
                                 }
                             }
                         },
+                        colors = hudBtnColors,
                         modifier = Modifier.scale(iconScale)
                     ) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "切换摄像头")
+                        Icon(
+                            Icons.Outlined.Cameraswitch,
+                            contentDescription = "切换摄像头",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
         }
 
-        // Connection info
-        ConnectionInfoCard(
-            serviceState = serviceState,
-            onCopy = { text -> clipboard.setText(AnnotatedString(text)) }
-        )
-
-        // Controls
+        // Primary Service CTA directly below viewfinder (always visible above the fold)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val isRunning = serviceState.serverRunning
             Button(
                 onClick = {
-                    if (isRunning) {
-                        StreamService.stop(context)
-                    } else {
-                        StreamService.start(context)
-                    }
+                    if (isRunning) StreamService.stop(context) else StreamService.start(context)
+                },
+                colors = if (isRunning) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                } else {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 },
                 modifier = Modifier
                     .weight(1f)
                     .height(52.dp),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(
                     if (isRunning) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
                     contentDescription = null
                 )
                 Spacer(Modifier.width(8.dp))
-                Text(if (isRunning) "停止服务" else "启动服务")
+                Text(
+                    if (isRunning) "停止推流服务" else "启动推流服务",
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             FilledTonalButton(
                 onClick = {
                     scope.launch {
-                        val s = settingsRepo.current()
+                        StreamService.stop(context)
+                        delay(280)
                         StreamService.start(context)
-                        // restart with latest port
-                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                            StreamService.stop(context)
-                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                StreamService.start(context)
-                            }, 300)
-                        }, 200)
                     }
                 },
                 modifier = Modifier.height(52.dp),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(Icons.Outlined.Refresh, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 Text("重启")
             }
         }
 
-        // Quick presets
-        Text(
-            "快捷画质",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Medium
+        // Connection Info Card with live copy confirmation
+        ConnectionInfoCard(
+            serviceState = serviceState,
+            copiedTag = copiedTag,
+            onCopy = { tag, text ->
+                clipboard.setText(AnnotatedString(text))
+                copiedTag = tag
+            }
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val presets = listOf(
-                Triple("流畅 480p", 640 to 480, 30),
-                Triple("平衡 720p", 1280 to 720, 30),
-                Triple("清晰 1080p", 1920 to 1080, 30),
-                Triple("高帧 720p60", 1280 to 720, 60)
+
+        // Quick Quality Presets (including 1080p60 Studio USB mode!)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer
             )
-            presets.forEach { (label, wh, fps) ->
-                val selected = settings?.width == wh.first &&
-                    settings?.height == wh.second &&
-                    settings?.fps == fps
-                FilterChip(
-                    selected = selected,
-                    onClick = {
-                        scope.launch {
-                            settingsRepo.update {
-                                it.copy(width = wh.first, height = wh.second, fps = fps)
-                            }
-                            if (!serviceState.streaming) {
-                                CameraSession.stop()
-                                CameraSession.startPreview(
-                                    lifecycleOwner,
-                                    settingsRepo.current()
-                                )
-                            }
-                        }
-                    },
-                    label = { Text(label) },
-                    leadingIcon = if (selected) {
-                        {
-                            Icon(
-                                Icons.Outlined.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    } else null,
-                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "快捷画质预设",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
                     )
-                )
+                    Text(
+                        "实时同步电脑端",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val presets = listOf(
+                        QualityPreset("超清 1080p60", 1920, 1080, 60, 16000),
+                        QualityPreset("清晰 1080p30", 1920, 1080, 30, 12000),
+                        QualityPreset("高帧 720p60", 1280, 720, 60, 12000),
+                        QualityPreset("平衡 720p30", 1280, 720, 30, 8000),
+                        QualityPreset("流畅 480p", 640, 480, 30, 4000)
+                    )
+                    presets.forEach { preset ->
+                        val selected = settings?.width == preset.width &&
+                            settings?.height == preset.height &&
+                            settings?.fps == preset.fps
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                scope.launch {
+                                    settingsRepo.update {
+                                        it.copy(
+                                            width = preset.width,
+                                            height = preset.height,
+                                            fps = preset.fps,
+                                            codec = "H264",
+                                            bitrateKbps = preset.bitrateKbps
+                                        )
+                                    }
+                                    if (!serviceState.streaming) {
+                                        CameraSession.stop()
+                                        CameraSession.startPreview(
+                                            lifecycleOwner,
+                                            settingsRepo.current()
+                                        )
+                                    }
+                                }
+                            },
+                            label = { Text(preset.label) },
+                            leadingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                }
             }
         }
 
-        // Status message
+        // Status message card
         AnimatedVisibility(
             visible = serviceState.statusMessage.isNotBlank(),
-            enter = expandVertically(tween(220)) + fadeIn(),
-            exit = shrinkVertically(tween(180)) + fadeOut()
+            enter = expandVertically(tween(200)) + fadeIn(),
+            exit = shrinkVertically(tween(160)) + fadeOut()
         ) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer
                 )
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         Icons.Outlined.Hd,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         serviceState.statusMessage,
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(16.dp))
     }
 }
 
 @Composable
 private fun ConnectionInfoCard(
     serviceState: ServiceState,
-    onCopy: (String) -> Unit
+    copiedTag: String?,
+    onCopy: (tag: String, text: String) -> Unit
 ) {
     val elevation by animateDpAsState(
         targetValue = if (serviceState.serverRunning) 1.dp else 0.dp,
@@ -497,41 +687,109 @@ private fun ConnectionInfoCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = elevation)
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                "连接信息",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "连接通道",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (copiedTag != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "已复制",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     Icons.Outlined.NetworkWifi,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    tint = MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = if (serviceState.localIps.isEmpty()) {
-                        "无线：未检测到局域网 IP"
+                        "Wi-Fi：未检测到局域网 IP"
                     } else {
-                        "无线：${serviceState.localIps.joinToString(" / ")}:${serviceState.port}"
+                        "Wi-Fi：${serviceState.localIps.joinToString(" / ")}:${serviceState.port}"
                     },
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = {
                     val ip = serviceState.localIps.firstOrNull() ?: return@IconButton
-                    onCopy("$ip:${serviceState.port}")
+                    onCopy("wifi", "$ip:${serviceState.port}")
                 }) {
-                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制无线地址")
+                    Icon(
+                        if (copiedTag == "wifi") Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = "复制无线地址",
+                        modifier = Modifier.size(18.dp),
+                        tint = if (copiedTag == "wifi") MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = serviceState.serverRunning && serviceState.wifiPin.isNotEmpty(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Outlined.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Wi-Fi 配对码：${serviceState.wifiPin}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { onCopy("pin", serviceState.wifiPin) }) {
+                        Icon(
+                            if (copiedTag == "pin") Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = "复制配对码",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (copiedTag == "pin") MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -540,19 +798,25 @@ private fun ConnectionInfoCard(
                     Icons.Outlined.Cable,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    tint = MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "USB：adb forward tcp:${serviceState.port} tcp:${serviceState.port}",
+                    text = "USB：端口 ${serviceState.port}（电脑端自动建链）",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = {
-                    onCopy("adb forward tcp:${serviceState.port} tcp:${serviceState.port}")
+                    onCopy("usb", "adb forward tcp:${serviceState.port} tcp:${serviceState.port}")
                 }) {
-                    Icon(Icons.Outlined.ContentCopy, contentDescription = "复制 USB 命令")
+                    Icon(
+                        if (copiedTag == "usb") Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = "复制 USB 命令",
+                        modifier = Modifier.size(18.dp),
+                        tint = if (copiedTag == "usb") MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -565,7 +829,11 @@ private fun ConnectionInfoCard(
                     onClick = {},
                     label = { Text("电脑已连接  ${serviceState.clientAddress}") },
                     leadingIcon = {
-                        Icon(Icons.Outlined.CheckCircle, contentDescription = null)
+                        Icon(
+                            Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 )
             }
@@ -573,7 +841,7 @@ private fun ConnectionInfoCard(
             if (serviceState.clientAddress == null && serviceState.serverRunning) {
                 AssistChip(
                     onClick = {},
-                    label = { Text("等待电脑连接") },
+                    label = { Text("监听端口 ${serviceState.port}，等待电脑连接") },
                     leadingIcon = {
                         Icon(Icons.Outlined.LinkOff, contentDescription = null)
                     }

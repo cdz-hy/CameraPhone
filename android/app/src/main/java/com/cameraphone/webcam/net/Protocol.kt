@@ -67,6 +67,9 @@ object Protocol {
         writeMessage(out, type, json.toString().toByteArray(Charsets.UTF_8))
     }
 
+    private const val MAX_CONTROL_PAYLOAD = 256 * 1024
+    private const val MAX_FRAME_PAYLOAD = 16 * 1024 * 1024
+
     fun readMessage(input: InputStream): Message {
         val din = DataInputStream(input)
         val magic = ByteArray(4)
@@ -76,7 +79,8 @@ object Protocol {
         }
         val type = din.readUnsignedByte()
         val length = din.readInt()
-        if (length < 0 || length > 32 * 1024 * 1024) {
+        val maxLen = if (type == TYPE_VIDEO_FRAME) MAX_FRAME_PAYLOAD else MAX_CONTROL_PAYLOAD
+        if (length < 0 || length > maxLen) {
             throw IOException("Invalid payload length: $length")
         }
         val payload = ByteArray(length)
@@ -98,6 +102,53 @@ object Protocol {
         buffer.put(codec.toByte())
         buffer.put(data)
         return buffer.array()
+    }
+
+    /**
+     * Zero-copy video frame writer: writes the 9-byte message header + 13-byte
+     * video header directly followed by [data] into [out], avoiding a full-frame
+     * ByteBuffer allocation on every 1080p60 frame.
+     */
+    fun writeVideoFrame(
+        out: OutputStream,
+        ptsUs: Long,
+        width: Int,
+        height: Int,
+        codec: Int,
+        data: ByteArray,
+        flush: Boolean = true
+    ) {
+        val payloadLen = 13 + data.size
+        val hdr = ByteArray(22)
+        // 9-byte message header
+        hdr[0] = MAGIC_0
+        hdr[1] = MAGIC_1
+        hdr[2] = MAGIC_2
+        hdr[3] = MAGIC_3
+        hdr[4] = TYPE_VIDEO_FRAME.toByte()
+        hdr[5] = ((payloadLen ushr 24) and 0xFF).toByte()
+        hdr[6] = ((payloadLen ushr 16) and 0xFF).toByte()
+        hdr[7] = ((payloadLen ushr 8) and 0xFF).toByte()
+        hdr[8] = (payloadLen and 0xFF).toByte()
+        // 13-byte video frame header (ptsUs:8, width:2, height:2, codec:1)
+        hdr[9]  = ((ptsUs ushr 56) and 0xFF).toByte()
+        hdr[10] = ((ptsUs ushr 48) and 0xFF).toByte()
+        hdr[11] = ((ptsUs ushr 40) and 0xFF).toByte()
+        hdr[12] = ((ptsUs ushr 32) and 0xFF).toByte()
+        hdr[13] = ((ptsUs ushr 24) and 0xFF).toByte()
+        hdr[14] = ((ptsUs ushr 16) and 0xFF).toByte()
+        hdr[15] = ((ptsUs ushr 8) and 0xFF).toByte()
+        hdr[16] = (ptsUs and 0xFF).toByte()
+        hdr[17] = ((width ushr 8) and 0xFF).toByte()
+        hdr[18] = (width and 0xFF).toByte()
+        hdr[19] = ((height ushr 8) and 0xFF).toByte()
+        hdr[20] = (height and 0xFF).toByte()
+        hdr[21] = codec.toByte()
+        synchronized(out) {
+            out.write(hdr)
+            if (data.isNotEmpty()) out.write(data)
+            if (flush) out.flush()
+        }
     }
 
     fun helloAckJson(deviceName: String, cameraLabels: List<Pair<String, String>>): JSONObject {
@@ -131,13 +182,13 @@ object Protocol {
     fun bytesOf(json: JSONObject): ByteArray = json.toString().toByteArray(Charsets.UTF_8)
 
     fun payloadToStream(json: JSONObject): StartStreamRequest = StartStreamRequest(
-        width = json.optInt("width", 1280),
-        height = json.optInt("height", 720),
-        fps = json.optInt("fps", 30),
+        width = json.optInt("width", 1280).coerceIn(160, 4096),
+        height = json.optInt("height", 720).coerceIn(120, 4096),
+        fps = json.optInt("fps", 30).coerceIn(1, 60),
         camera = json.optString("camera", "BACK"),
         codec = json.optString("codec", "MJPEG"),
-        jpegQuality = json.optInt("jpeg_quality", 80),
-        bitrateKbps = json.optInt("bitrate_kbps", 8000),
+        jpegQuality = json.optInt("jpeg_quality", 80).coerceIn(25, 98),
+        bitrateKbps = json.optInt("bitrate_kbps", 8000).coerceIn(500, 50000),
         flash = json.optBoolean("flash", false),
         mirror = json.optBoolean("mirror", false)
     )

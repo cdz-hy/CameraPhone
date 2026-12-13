@@ -39,7 +39,8 @@ data class ServiceState(
     val localIps: List<String> = emptyList(),
     val measuredFps: Int = 0,
     val statusMessage: String = "未启动",
-    val lastRequest: StartStreamRequest? = null
+    val lastRequest: StartStreamRequest? = null,
+    val wifiPin: String = ""
 )
 
 class StreamService : Service(), StreamServerListener {
@@ -52,6 +53,7 @@ class StreamService : Service(), StreamServerListener {
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentSettings: StreamSettings? = null
     private var h264FallbackUsed = false
+    @Volatile private var suppressNextSettingsRebind = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -81,24 +83,38 @@ class StreamService : Service(), StreamServerListener {
     }
 
     /**
-     * Rebind the camera when a phone-side setting that the encoder actually
-     * consumes changes while streaming. Without this, toggling mirror/flash or
-     * switching cameras only wrote DataStore and looked dead until reconnect.
+     * Rebind the camera and notify the desktop client when a phone-side setting
+     * changes while streaming. Supports live changes of resolution, FPS, bitrate,
+     * codec, camera facing, mirror, JPEG quality, and flash.
      */
     private fun maybeRebindCameraForSettings(prev: StreamSettings, next: StreamSettings) {
-        val flashOnly = prev.flash != next.flash &&
-            prev.camera == next.camera && prev.mirror == next.mirror &&
-            prev.codec == next.codec
-        if (flashOnly) {
-            CameraSession.setFlash(next.flash)
+        if (suppressNextSettingsRebind) {
+            suppressNextSettingsRebind = false
             return
         }
-        val needsRebind = prev.camera != next.camera ||
-            prev.mirror != next.mirror ||
-            !prev.codec.equals(next.codec, true)
-        if (!needsRebind) return
-        val owner = lifecycleOwnerProvider?.invoke() ?: MainActivityLifecycleOwner.current ?: return
         val base = _state.value.lastRequest ?: return
+        val matchesActive =
+            base.width == next.width &&
+                base.height == next.height &&
+                base.fps == next.fps &&
+                base.bitrateKbps == next.bitrateKbps &&
+                base.jpegQuality == next.jpegQuality &&
+                base.camera.equals(next.camera.name, true) &&
+                base.mirror == next.mirror &&
+                base.flash == next.flash &&
+                base.codec.equals(next.codec, true)
+        if (matchesActive) return
+
+        val flashOnly = prev.flash != next.flash &&
+            prev.camera == next.camera &&
+            prev.mirror == next.mirror &&
+            prev.codec.equals(next.codec, true) &&
+            prev.width == next.width &&
+            prev.height == next.height &&
+            prev.fps == next.fps &&
+            prev.bitrateKbps == next.bitrateKbps &&
+            prev.jpegQuality == next.jpegQuality
+
         val request = base.copy(
             camera = next.camera.name,
             mirror = next.mirror,
@@ -110,8 +126,32 @@ class StreamService : Service(), StreamServerListener {
             jpegQuality = next.jpegQuality,
             bitrateKbps = next.bitrateKbps
         )
+        _state.value = _state.value.copy(lastRequest = request)
+
+        // Push updated settings back to desktop so UI stays in sync both ways.
+        server?.sendSettings(
+            com.cameraphone.webcam.net.Protocol.settingsToJson(
+                width = next.width,
+                height = next.height,
+                fps = next.fps,
+                camera = next.camera.name,
+                jpegQuality = next.jpegQuality,
+                mirror = next.mirror,
+                flash = next.flash,
+                port = next.port,
+                autoAdapt = next.autoAdapt,
+                codec = next.codec,
+                bitrateKbps = next.bitrateKbps
+            )
+        )
+
+        if (flashOnly) {
+            CameraSession.setFlash(next.flash)
+            return
+        }
+
+        val owner = lifecycleOwnerProvider?.invoke() ?: MainActivityLifecycleOwner.current ?: return
         _state.value = _state.value.copy(
-            lastRequest = request,
             statusMessage = "已应用手机设置 ${request.width}x${request.height}@${request.fps} ${request.codec}"
         )
         startCamera(request, owner)
@@ -171,7 +211,7 @@ class StreamService : Service(), StreamServerListener {
             "BACK" to "后置摄像头",
             "FRONT" to "前置摄像头"
         )
-        server = StreamServer(
+        val srv = StreamServer(
             port = settings.port,
             deviceName = Build.MODEL ?: "Android",
             cameraLabels = labels,
@@ -195,10 +235,12 @@ class StreamService : Service(), StreamServerListener {
             }
             it.start()
         }
+        server = srv
         _state.value = _state.value.copy(
             serverRunning = true,
             streaming = false,
             port = settings.port,
+            wifiPin = srv.pairingPin,
             statusMessage = "等待电脑连接（端口 ${settings.port}）"
         )
     }
@@ -256,6 +298,7 @@ class StreamService : Service(), StreamServerListener {
                 codec = normalizeCodec(request.codec),
                 bitrateKbps = request.bitrateKbps.coerceIn(1500, 50000)
             )
+            suppressNextSettingsRebind = true
             settingsRepository.update { synced }
             currentSettings = synced
             applyKeepAwake(synced.keepScreenOn)
@@ -300,11 +343,12 @@ class StreamService : Service(), StreamServerListener {
                 codec = normalizeCodec(json.optString("codec", prev.codec)),
                 bitrateKbps = json.optInt("bitrate_kbps", prev.bitrateKbps).coerceIn(300, 50000)
             )
+            suppressNextSettingsRebind = true
             settingsRepository.update { next }
             currentSettings = next
             CameraSession.setAutoAdapt(next.autoAdapt)
             onLog(
-                "已同步电脑设置 ${next.width}x${next.height}@${next.fps} Q${next.jpegQuality}"
+                "已同步电脑设置 ${next.width}x${next.height}@${next.fps} ${next.codec}"
             )
             if (_state.value.streaming) {
                 val request = StartStreamRequest(
@@ -318,9 +362,10 @@ class StreamService : Service(), StreamServerListener {
                     flash = next.flash,
                     mirror = next.mirror
                 )
+                _state.value = _state.value.copy(lastRequest = request)
                 val owner = lifecycleOwnerProvider?.invoke() ?: MainActivityLifecycleOwner.current
                 if (owner != null) {
-                    CameraSession.startStream(owner, request, next)
+                    startCamera(request, owner)
                 }
             }
         }
@@ -430,7 +475,7 @@ class StreamService : Service(), StreamServerListener {
         var instance: StreamService? = null
             private set
 
-        var lifecycleOwnerProvider: (() -> androidx.lifecycle.LifecycleOwner)? = null
+        var lifecycleOwnerProvider: (() -> androidx.lifecycle.LifecycleOwner?)? = null
 
         /** Only MJPEG and H264 are understood; anything else becomes H264. */
         fun normalizeCodec(raw: String): String =
@@ -472,9 +517,15 @@ class StreamService : Service(), StreamServerListener {
 }
 
 /**
- * Holder so camera can bind to an active Activity lifecycle.
+ * Weak holder so camera can bind to an active Activity lifecycle without leaking it.
  */
 object MainActivityLifecycleOwner {
     @Volatile
-    var current: androidx.lifecycle.LifecycleOwner? = null
+    private var ref: java.lang.ref.WeakReference<androidx.lifecycle.LifecycleOwner>? = null
+
+    var current: androidx.lifecycle.LifecycleOwner?
+        get() = ref?.get()
+        set(value) {
+            ref = if (value == null) null else java.lang.ref.WeakReference(value)
+        }
 }

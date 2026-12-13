@@ -16,10 +16,10 @@ enum class CameraFacing { BACK, FRONT }
 
 data class StreamSettings(
     val port: Int = 8888,
-    val width: Int = 1280,
-    val height: Int = 720,
-    val fps: Int = 30,
-    val jpegQuality: Int = 72,
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val fps: Int = 60,
+    val jpegQuality: Int = 75,
     val camera: CameraFacing = CameraFacing.BACK,
     val mirror: Boolean = false,
     val flash: Boolean = false,
@@ -29,7 +29,7 @@ data class StreamSettings(
     val autoAdapt: Boolean = true,
     /** "H264" = hardware encoder, "MJPEG" = legacy software path. */
     val codec: String = "H264",
-    val bitrateKbps: Int = 8000
+    val bitrateKbps: Int = 16000
 )
 
 class SettingsRepository(private val context: Context) {
@@ -53,10 +53,10 @@ class SettingsRepository(private val context: Context) {
     val settingsFlow: Flow<StreamSettings> = context.dataStore.data.map { prefs ->
         StreamSettings(
             port = prefs[Keys.PORT] ?: 8888,
-            width = prefs[Keys.WIDTH] ?: 1280,
-            height = prefs[Keys.HEIGHT] ?: 720,
-            fps = prefs[Keys.FPS] ?: 30,
-            jpegQuality = prefs[Keys.QUALITY] ?: 72,
+            width = prefs[Keys.WIDTH] ?: 1920,
+            height = prefs[Keys.HEIGHT] ?: 1080,
+            fps = prefs[Keys.FPS] ?: 60,
+            jpegQuality = prefs[Keys.QUALITY] ?: 75,
             camera = runCatching {
                 CameraFacing.valueOf(prefs[Keys.CAMERA] ?: CameraFacing.BACK.name)
             }.getOrDefault(CameraFacing.BACK),
@@ -67,7 +67,7 @@ class SettingsRepository(private val context: Context) {
             previewEnabled = prefs[Keys.PREVIEW_ENABLED] ?: true,
             autoAdapt = prefs[Keys.AUTO_ADAPT] ?: true,
             codec = prefs[Keys.CODEC] ?: "H264",
-            bitrateKbps = prefs[Keys.BITRATE] ?: 8000
+            bitrateKbps = prefs[Keys.BITRATE] ?: 16000
         )
     }
 

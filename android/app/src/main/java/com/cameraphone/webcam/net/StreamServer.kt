@@ -17,8 +17,11 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -49,6 +52,11 @@ class StreamServer(
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
     private val clientRef = AtomicReference<ClientSession?>(null)
+    private val pinRandom = SecureRandom()
+    val pairingPin: String = "%06d".format(pinRandom.nextInt(1_000_000))
+    private val failedAuthAttempts = AtomicInteger(0)
+    @Volatile private var authLockedUntilMs = 0L
+    private val pendingAuthCount = AtomicInteger(0)
 
     /** Provider for current stream settings, sent to client after HELLO. */
     @Volatile
@@ -65,6 +73,15 @@ class StreamServer(
     @Volatile
     private var lastKeyRequestMs = 0L
 
+    private class PendingFrame(
+        val ptsUs: Long,
+        val width: Int,
+        val height: Int,
+        val codec: Int,
+        val data: ByteArray,
+        val enqueuedAtMs: Long = System.currentTimeMillis()
+    )
+
     private class ClientSession(val socket: Socket) {
         val out = BufferedOutputStream(socket.getOutputStream(), FRAME_SEND_BUFFER)
         val input = BufferedInputStream(socket.getInputStream(), 64 * 1024)
@@ -72,7 +89,7 @@ class StreamServer(
         @Volatile var helloDone = false
         val lastReceiveMs = AtomicLong(System.currentTimeMillis())
         val frameLock = Object()
-        val frameQueue = ArrayDeque<ByteArray>()
+        val frameQueue = ArrayDeque<PendingFrame>()
         /** Set after an overflow; every unit that is not an IDR is discarded. */
         var awaitingKey = false
         /** Access units thrown away, so a struggling link is visible rather than silent. */
@@ -107,49 +124,125 @@ class StreamServer(
         }
     }
 
-    private suspend fun handleClient(socket: Socket) {
-        withContext(Dispatchers.IO) {
-            replaceClient(socket)
+    private fun handleClient(socket: Socket) {
+        if (pendingAuthCount.incrementAndGet() > MAX_PENDING_AUTH) {
+            pendingAuthCount.decrementAndGet()
+            runCatching { socket.close() }
+            return
         }
-    }
-
-    private fun replaceClient(socket: Socket) {
-        clientRef.getAndSet(null)?.let { old ->
-            runCatching { old.socket.close() }
-            listener.onClientDisconnected()
-        }
-        socket.tcpNoDelay = true
-        socket.keepAlive = true
-        try {
-            socket.sendBufferSize = SEND_BUFFER_BYTES
-            socket.receiveBufferSize = 256 * 1024
-        } catch (_: Exception) {
-        }
-        val session = ClientSession(socket)
-        clientRef.set(session)
-        val remote = "${socket.inetAddress?.hostAddress}:${socket.port}"
-        listener.onClientConnected(remote)
-        listener.onLog("客户端已连接: $remote")
-        scope.launch { startHeartbeat(session) }
-        scope.launch { startFrameSender(session) }
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
+            var authSlotReleased = false
+            fun releaseAuthSlot() {
+                if (!authSlotReleased) {
+                    authSlotReleased = true
+                    pendingAuthCount.decrementAndGet()
+                }
+            }
+            var promotedSession: ClientSession? = null
             try {
+                socket.tcpNoDelay = true
+                socket.keepAlive = true
+                socket.soTimeout = HANDSHAKE_TIMEOUT_MS
+                try {
+                    socket.sendBufferSize = SEND_BUFFER_BYTES
+                    socket.receiveBufferSize = 256 * 1024
+                } catch (_: Exception) {
+                }
+                val session = ClientSession(socket)
+                val firstMsg = Protocol.readMessage(session.input)
+                session.lastReceiveMs.set(System.currentTimeMillis())
+                if (firstMsg.type != Protocol.TYPE_HELLO) {
+                    listener.onLog("拒绝未握手的请求 (${socket.inetAddress?.hostAddress})")
+                    runCatching { socket.close() }
+                    return@launch
+                }
+                val isLoopback = socket.inetAddress?.isLoopbackAddress == true
+                if (!isLoopback) {
+                    val now = System.currentTimeMillis()
+                    if (now < authLockedUntilMs) {
+                        runCatching {
+                            Protocol.writeMessage(
+                                session.out,
+                                Protocol.TYPE_ERROR,
+                                Protocol.errorPayload("Wi-Fi 配对失败次数过多，请稍后再试")
+                            )
+                            socket.close()
+                        }
+                        listener.onLog("拒绝过频连接 (${socket.inetAddress?.hostAddress})")
+                        return@launch
+                    }
+                    val json = runCatching { JSONObject(Protocol.readUtf8(firstMsg.payload)) }.getOrNull()
+                    val providedPin = json?.optString("pin", "")?.trim() ?: ""
+                    val expectedBytes = pairingPin.toByteArray(Charsets.UTF_8)
+                    val providedBytes = providedPin.toByteArray(Charsets.UTF_8)
+                    if (!MessageDigest.isEqual(providedBytes, expectedBytes)) {
+                        val fails = failedAuthAttempts.incrementAndGet()
+                        if (fails >= MAX_AUTH_FAILURES) {
+                            authLockedUntilMs = System.currentTimeMillis() + AUTH_LOCKOUT_MS
+                            failedAuthAttempts.set(0)
+                        }
+                        runCatching {
+                            Protocol.writeMessage(
+                                session.out,
+                                Protocol.TYPE_ERROR,
+                                Protocol.errorPayload("Wi-Fi 配对码错误，请在手机端首页查看 6 位配对码")
+                            )
+                            socket.close()
+                        }
+                        listener.onLog("Wi-Fi 配对码校验失败 (${socket.inetAddress?.hostAddress})")
+                        return@launch
+                    }
+                    failedAuthAttempts.set(0)
+                }
+                releaseAuthSlot()
+                runCatching { socket.soTimeout = SOCKET_READ_TIMEOUT_MS }
+                session.helloDone = true
+                promoteClient(session)
+                promotedSession = session
+                val remote = "${socket.inetAddress?.hostAddress}:${socket.port}"
+                listener.onClientConnected(remote)
+                listener.onLog("客户端已连接: $remote")
+                handleMessage(session, firstMsg)
+                scope.launch { startHeartbeat(session) }
+                scope.launch { startFrameSender(session) }
                 while (scope.isActive && running.get() && !session.socket.isClosed) {
                     val msg = Protocol.readMessage(session.input)
                     session.lastReceiveMs.set(System.currentTimeMillis())
                     handleMessage(session, msg)
                 }
             } catch (e: Exception) {
-                if (running.get()) {
+                if (promotedSession != null && running.get()) {
                     listener.onLog("连接断开: ${e.message ?: e.javaClass.simpleName}")
                 }
             } finally {
-                if (clientRef.compareAndSet(session, null)) {
-                    runCatching { session.socket.close() }
-                    listener.onStopStream()
-                    listener.onClientDisconnected()
+                releaseAuthSlot()
+                val ps = promotedSession
+                if (ps != null) {
+                    synchronized(ps.frameLock) {
+                        ps.frameQueue.clear()
+                        ps.frameLock.notifyAll()
+                    }
+                    if (clientRef.compareAndSet(ps, null)) {
+                        runCatching { ps.socket.close() }
+                        listener.onStopStream()
+                        listener.onClientDisconnected()
+                    }
+                } else {
+                    runCatching { socket.close() }
                 }
             }
+        }
+    }
+
+    private fun promoteClient(newSession: ClientSession) {
+        clientRef.getAndSet(newSession)?.let { old ->
+            old.streaming = false
+            synchronized(old.frameLock) {
+                old.frameQueue.clear()
+                old.frameLock.notifyAll()
+            }
+            runCatching { old.socket.close() }
+            listener.onClientDisconnected()
         }
     }
 
@@ -190,7 +283,7 @@ class StreamServer(
         while (scope.isActive && running.get() && !session.socket.isClosed &&
             clientRef.get() === session
         ) {
-            val payload = synchronized(session.frameLock) {
+            val frame = synchronized(session.frameLock) {
                 while (session.frameQueue.isEmpty() &&
                     scope.isActive && running.get() &&
                     !session.socket.isClosed && clientRef.get() === session
@@ -200,13 +293,24 @@ class StreamServer(
                 session.frameQueue.pollFirst()
             } ?: continue
             if (!session.streaming || clientRef.get() !== session) continue
+            // Never transmit stale MJPEG frames that sat queued during a Wi-Fi stall.
+            if (frame.codec != Protocol.CODEC_H264 &&
+                System.currentTimeMillis() - frame.enqueuedAtMs > MJPEG_MAX_AGE_MS
+            ) {
+                session.droppedFrames++
+                continue
+            }
             try {
-                // Flush every frame. Deferring the flush until the queue happened
-                // to drain meant that exactly when the sender was behind -- the
-                // case that matters -- the frame sat in the 256KB buffer until it
-                // filled, adding ~340ms at 6Mbps. A single access unit is well
-                // below the buffer size, so there was never anything to batch.
-                Protocol.writeMessage(session.out, Protocol.TYPE_VIDEO_FRAME, payload, flush = true)
+                // Zero-copy write + immediate flush so every frame hits the wire with minimal latency.
+                Protocol.writeVideoFrame(
+                    session.out,
+                    frame.ptsUs,
+                    frame.width,
+                    frame.height,
+                    frame.codec,
+                    frame.data,
+                    flush = true
+                )
             } catch (e: Exception) {
                 Log.w(tag, "send frame failed", e)
                 break
@@ -215,6 +319,11 @@ class StreamServer(
     }
 
     private fun handleMessage(session: ClientSession, msg: Protocol.Message) {
+        if (!session.helloDone && msg.type != Protocol.TYPE_HELLO &&
+            msg.type != Protocol.TYPE_PING && msg.type != Protocol.TYPE_PONG
+        ) {
+            return
+        }
         when (msg.type) {
             Protocol.TYPE_HELLO -> {
                 try {
@@ -278,14 +387,20 @@ class StreamServer(
         synchronized(session.frameLock) { session.frameQueue.clear() }
         statusFps = fps
         statusCodec = codec
-        try {
-            Protocol.writeJson(
-                session.out,
-                Protocol.TYPE_STREAM_STATUS,
-                Protocol.streamStatusOk(width, height, fps, codec)
-            )
-        } catch (e: Exception) {
-            Log.w(tag, "beginStreaming write failed", e)
+        val isH264 = codec.equals("H264", ignoreCase = true)
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                session.socket.sendBufferSize = if (isH264) SEND_BUFFER_BYTES else MJPEG_SEND_BUFFER_BYTES
+            }
+            try {
+                Protocol.writeJson(
+                    session.out,
+                    Protocol.TYPE_STREAM_STATUS,
+                    Protocol.streamStatusOk(width, height, fps, codec)
+                )
+            } catch (e: Exception) {
+                Log.w(tag, "beginStreaming write failed", e)
+            }
         }
     }
 
@@ -297,14 +412,16 @@ class StreamServer(
     fun updateStreamSize(width: Int, height: Int) {
         val session = clientRef.get() ?: return
         if (!session.streaming) return
-        try {
-            Protocol.writeJson(
-                session.out,
-                Protocol.TYPE_STREAM_STATUS,
-                Protocol.streamStatusOk(width, height, statusFps, statusCodec)
-            )
-        } catch (e: Exception) {
-            Log.w(tag, "updateStreamSize write failed", e)
+        scope.launch(Dispatchers.IO) {
+            try {
+                Protocol.writeJson(
+                    session.out,
+                    Protocol.TYPE_STREAM_STATUS,
+                    Protocol.streamStatusOk(width, height, statusFps, statusCodec)
+                )
+            } catch (e: Exception) {
+                Log.w(tag, "updateStreamSize write failed", e)
+            }
         }
     }
 
@@ -312,14 +429,16 @@ class StreamServer(
     fun rejectStream(error: String) {
         val session = clientRef.get() ?: return
         session.streaming = false
-        try {
-            Protocol.writeJson(
-                session.out,
-                Protocol.TYPE_STREAM_STATUS,
-                Protocol.streamStatusError(error)
-            )
-        } catch (e: Exception) {
-            Log.w(tag, "rejectStream write failed", e)
+        scope.launch(Dispatchers.IO) {
+            try {
+                Protocol.writeJson(
+                    session.out,
+                    Protocol.TYPE_STREAM_STATUS,
+                    Protocol.streamStatusError(error)
+                )
+            } catch (e: Exception) {
+                Log.w(tag, "rejectStream write failed", e)
+            }
         }
     }
 
@@ -327,19 +446,23 @@ class StreamServer(
     fun sendError(message: String) {
         val session = clientRef.get() ?: return
         session.streaming = false
-        try {
-            Protocol.writeMessage(session.out, Protocol.TYPE_ERROR, Protocol.errorPayload(message))
-        } catch (e: Exception) {
-            Log.w(tag, "sendError failed", e)
+        scope.launch(Dispatchers.IO) {
+            try {
+                Protocol.writeMessage(session.out, Protocol.TYPE_ERROR, Protocol.errorPayload(message))
+            } catch (e: Exception) {
+                Log.w(tag, "sendError failed", e)
+            }
         }
     }
 
     fun sendSettings(json: JSONObject) {
         val session = clientRef.get() ?: return
-        try {
-            Protocol.writeJson(session.out, Protocol.TYPE_SETTINGS, json)
-        } catch (e: Exception) {
-            Log.w(tag, "sendSettings failed", e)
+        scope.launch(Dispatchers.IO) {
+            try {
+                Protocol.writeJson(session.out, Protocol.TYPE_SETTINGS, json)
+            } catch (e: Exception) {
+                Log.w(tag, "sendSettings failed", e)
+            }
         }
     }
 
@@ -369,24 +492,26 @@ class StreamServer(
     ) {
         val session = clientRef.get() ?: return
         if (!session.streaming) return
-        val payload = Protocol.encodeVideoFrame(ptsUs, width, height, codec, data)
-        if (enqueue(session, payload, codec, keyFrame)) requestKeyFrame(session)
+        val frame = PendingFrame(ptsUs, width, height, codec, data)
+        if (enqueue(session, frame, codec, keyFrame)) requestKeyFrame(session)
     }
 
     /** @return true when units were discarded and the client needs a fresh IDR. */
     private fun enqueue(
         session: ClientSession,
-        payload: ByteArray,
+        frame: PendingFrame,
         codec: Int,
         keyFrame: Boolean
     ): Boolean {
         synchronized(session.frameLock) {
             if (codec != Protocol.CODEC_H264) {
-                while (session.frameQueue.size >= MAX_PENDING_FRAMES) {
+                // MJPEG frames are 100% independent: keep ONLY the single freshest
+                // unsent frame so sender-side queue latency can never accumulate.
+                while (session.frameQueue.isNotEmpty()) {
                     session.frameQueue.pollFirst()
                     session.droppedFrames++
                 }
-                session.frameQueue.addLast(payload)
+                session.frameQueue.addLast(frame)
                 session.frameLock.notifyAll()
                 return false
             }
@@ -406,7 +531,7 @@ class StreamServer(
 
             // An IDR is a valid restart point, so it ends the wait either way.
             session.awaitingKey = false
-            session.frameQueue.addLast(payload)
+            session.frameQueue.addLast(frame)
             session.frameLock.notifyAll()
             return false
         }
@@ -462,16 +587,22 @@ class StreamServer(
         const val MAX_PENDING_FRAMES = 4
 
         /**
-         * Deliberately small. Anything sitting in the socket send buffer is pure
-         * added latency on a live stream, and nothing ever drains a backlog: the
-         * sender is rate-limited by the same link that filled it. At 6Mbps this
-         * is ~170ms instead of ~680ms, and it is still far above the USB
-         * bandwidth-delay product, so throughput is unaffected.
+         * Sized to absorb a single 1080p60 IDR (~150-240KB) without blocking write(),
+         * while still capping kernel send buffering (~100ms at 20Mbps) to prevent latency buildup.
          */
-        const val SEND_BUFFER_BYTES = 64 * 1024
-        const val FRAME_SEND_BUFFER = 128 * 1024
+        const val SEND_BUFFER_BYTES = 256 * 1024
+        /** Smaller TCP send buffer for MJPEG so the kernel cannot hoard dozens of old JPEGs. */
+        const val MJPEG_SEND_BUFFER_BYTES = 64 * 1024
+        const val FRAME_SEND_BUFFER = 256 * 1024
+        /** Drop any queued MJPEG frame older than 150ms before writing to socket. */
+        const val MJPEG_MAX_AGE_MS = 150L
 
         /** An IDR is the largest frame in the GOP, so never ask in a storm. */
         const val KEY_REQUEST_MIN_INTERVAL_MS = 1_000L
+        const val HANDSHAKE_TIMEOUT_MS = 6_000
+        const val SOCKET_READ_TIMEOUT_MS = 12_000
+        const val MAX_PENDING_AUTH = 4
+        const val MAX_AUTH_FAILURES = 5
+        const val AUTH_LOCKOUT_MS = 30_000L
     }
 }

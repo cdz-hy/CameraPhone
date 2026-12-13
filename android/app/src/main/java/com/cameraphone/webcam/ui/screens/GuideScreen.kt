@@ -167,20 +167,24 @@ fun GuideScreen() {
             GuideSection(
                 id = "apps",
                 icon = Icons.Outlined.Computer,
-                title = "在会议 / 直播软件中选用",
-                summary = "选择 CameraPhone Virtual Camera",
+                title = "在 OBS / 直播 / 会议软件中选用",
+                summary = "全平台原生 DirectShow NV12 识别 CameraPhone Virtual Camera",
                 steps = listOf(
                     GuideStep(
-                        "腾讯会议",
-                        "设置 → 视频 → 摄像头 → CameraPhone Virtual Camera。列表为空时先在电脑端点「启用虚拟摄像头」，再重启会议软件。"
+                        "OBS Studio / B站直播姬 / 抖音直播伴侣",
+                        "添加「视频采集设备 / 摄像头」→ 设备选择「CameraPhone Virtual Camera」，分辨率选 1920×1080、帧率 60、视频格式 NV12（零转换最低延迟）。"
                     ),
                     GuideStep(
-                        "OBS Studio",
-                        "来源 → 添加 → 视频采集设备 → 设备选 CameraPhone Virtual Camera（或 OBS Virtual Camera）。"
+                        "腾讯会议 / 钉钉会议 / 飞书会议",
+                        "设置 → 视频 → 摄像头 → 选择「CameraPhone Virtual Camera」。"
                     ),
                     GuideStep(
-                        "哔哩哔哩直播姬 / 其它",
-                        "摄像头或视频源列表中选择 CameraPhone Virtual Camera。分辨率尽量与推流一致。"
+                        "微信 / QQ 视频通话",
+                        "电脑端微信/QQ 设置 → 音视频通话 → 摄像头 → 选择「CameraPhone Virtual Camera」。"
+                    ),
+                    GuideStep(
+                        "若列表未显示设备",
+                        "在电脑端点击「管理员修复注册」完成系统级 (HKLM) 注册，随后完全退出并重开 OBS 或会议软件即可识别。"
                     )
                 )
             ),
@@ -207,12 +211,12 @@ fun GuideScreen() {
                         "授予相机权限；关闭其它占用相机的 App；保持 App 在前台（需要界面生命周期绑定 CameraX）。"
                     ),
                     GuideStep(
-                        "会议软件没有摄像头",
-                        "电脑端点「启用虚拟摄像头」；若提示需管理员，请右键以管理员身份运行一次 EXE 完成 HKLM 注册。"
+                        "OBS / 会议软件没有摄像头",
+                        "电脑端点击「管理员修复注册」完成 HKLM 系统级注册，再完全退出并重启 OBS / 直播姬 / 会议软件。"
                     ),
                     GuideStep(
-                        "画面卡顿 / 帧率低",
-                        "USB 优先；无线用 720p30 + 画质 60–70；手机插电、关闭省电模式；可关本地预览省电。"
+                        "画面卡顿 / 延迟高",
+                        "强烈推荐使用 USB 数据线 + H.264 硬编（1080P 60FPS 端到端低延迟）；无线 Wi-Fi 建议 720p30 或 1080p30 + 8–12 Mbps。"
                     )
                 )
             )

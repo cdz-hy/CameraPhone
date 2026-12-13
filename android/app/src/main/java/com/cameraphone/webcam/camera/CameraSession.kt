@@ -97,6 +97,14 @@ object CameraSession {
     }
 
     @Synchronized
+    fun detachPreview(view: PreviewView? = null) {
+        if (view == null || previewView === view) {
+            previewView = null
+        }
+        controller?.detachPreview(view)
+    }
+
+    @Synchronized
     fun startPreview(lifecycleOwner: LifecycleOwner, settings: StreamSettings) {
         val c = controller ?: return
         c.start(lifecycleOwner, null, settings)

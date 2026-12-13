@@ -20,8 +20,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val weakSelf = java.lang.ref.WeakReference(this)
         MainActivityLifecycleOwner.current = this
-        StreamService.lifecycleOwnerProvider = { this }
+        StreamService.lifecycleOwnerProvider = { weakSelf.get() }
 
         setContent {
             CameraPhoneTheme {
@@ -62,10 +63,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing && MainActivityLifecycleOwner.current === this) {
+        if (MainActivityLifecycleOwner.current === this) {
             MainActivityLifecycleOwner.current = null
-        }
-        if (isFinishing && StreamService.lifecycleOwnerProvider != null) {
+            StreamService.lifecycleOwnerProvider = null
+        } else if (!isChangingConfigurations) {
             StreamService.lifecycleOwnerProvider = null
         }
         super.onDestroy()
