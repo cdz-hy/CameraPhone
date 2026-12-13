@@ -634,17 +634,30 @@ class App(ctk.CTk):
         page.grid_columnconfigure(1, weight=1)
         page.grid_rowconfigure(0, weight=1)
 
-        # Left Quick Panel (compact, zero scrollbars)
-        qpanel = ctk.CTkFrame(page, width=342, fg_color="transparent")
-        qpanel.grid(row=0, column=0, sticky="nsew", padx=(16, 10), pady=14)
-        qpanel.grid_propagate(False)
+        # Left Quick Panel (scrollable card column + pinned bottom status strip)
+        left_col = ctk.CTkFrame(page, width=358, fg_color=C["bg"], corner_radius=0)
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(14, 6), pady=14)
+        left_col.grid_propagate(False)
+        left_col.grid_columnconfigure(0, weight=1)
+        left_col.grid_rowconfigure(0, weight=1)
+        left_col.grid_rowconfigure(1, weight=0)
+
+        qpanel = ctk.CTkScrollableFrame(
+            left_col,
+            fg_color="transparent",
+            corner_radius=0,
+            scrollbar_button_color=C["scroll_thumb"],
+            scrollbar_button_hover_color=C["scroll_hover"],
+        )
+        qpanel.grid(row=0, column=0, sticky="nsew")
         qpanel.grid_columnconfigure(0, weight=1)
+        self._home_scroll = qpanel
 
         # --- Card A: Connection ---
         conn_card = self._card(qpanel)
-        conn_card.pack(fill="x", pady=(0, 10))
+        conn_card.pack(fill="x", padx=(0, 6), pady=(0, 9))
         cbody = ctk.CTkFrame(conn_card, fg_color="transparent")
-        cbody.pack(fill="x", padx=16, pady=14)
+        cbody.pack(fill="x", padx=15, pady=12)
 
         self.mode_map = {"USB 有线": "USB", "无线 Wi-Fi": "无线"}
         saved_mode = self.settings.last_connection_mode
@@ -663,12 +676,12 @@ class App(ctk.CTk):
         self.ip_frame = ctk.CTkFrame(cbody, fg_color="transparent")
         self.ip_frame.grid_columnconfigure(0, weight=3)
         self.ip_frame.grid_columnconfigure(1, weight=1)
-        self._field_label(self.ip_frame, "手机 IP").grid(row=0, column=0, sticky="w", pady=(8, 2))
-        self._field_label(self.ip_frame, "端口").grid(row=0, column=1, sticky="w", padx=(8, 0), pady=(8, 2))
+        self._field_label(self.ip_frame, "手机 IP").grid(row=0, column=0, sticky="w", pady=(6, 2))
+        self._field_label(self.ip_frame, "端口").grid(row=0, column=1, sticky="w", padx=(8, 0), pady=(6, 2))
         self.host_entry = ctk.CTkEntry(
             self.ip_frame,
             placeholder_text="192.168.x.x",
-            height=34,
+            height=32,
             corner_radius=9,
             font=_f(12),
             fg_color=C["field"],
@@ -679,7 +692,7 @@ class App(ctk.CTk):
         self.port_entry = ctk.CTkEntry(
             self.ip_frame,
             placeholder_text="8888",
-            height=34,
+            height=32,
             corner_radius=9,
             font=_f(12),
             fg_color=C["field"],
@@ -689,11 +702,11 @@ class App(ctk.CTk):
         self.port_entry.grid(row=1, column=1, sticky="ew", padx=(8, 0))
         self._field_label(
             self.ip_frame, "Wi-Fi 配对码（手机首页查看 · 旧版可留空）"
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 2))
         self.pin_entry = ctk.CTkEntry(
             self.ip_frame,
             placeholder_text="6 位数字配对码",
-            height=34,
+            height=32,
             corner_radius=9,
             font=_f(12),
             fg_color=C["field"],
@@ -707,7 +720,7 @@ class App(ctk.CTk):
             text="一键连接",
             image=mono_icon("play", 16, "#FFFFFF"),
             compound="left",
-            height=44,
+            height=40,
             corner_radius=12,
             font=_f(14, bold=True),
             fg_color=C["primary"],
@@ -715,12 +728,12 @@ class App(ctk.CTk):
             text_color=C["on_primary"],
             command=self._on_primary_click,
         )
-        self.connect_btn.pack(fill="x", pady=(12, 8))
+        self.connect_btn.pack(fill="x", pady=(10, 6))
 
         self.hint_label = ctk.CTkLabel(
             cbody,
             text="",
-            wraplength=296,
+            wraplength=286,
             justify="left",
             anchor="w",
             text_color=C["muted"],
@@ -730,7 +743,7 @@ class App(ctk.CTk):
 
         # --- Card B: Quick Video Controls ---
         quick_card = self._card(qpanel)
-        quick_card.pack(fill="x", pady=(0, 10))
+        quick_card.pack(fill="x", padx=(0, 6), pady=(0, 9))
         qhdr = self._card_header(quick_card, "aperture", "画面规格")
         ctk.CTkButton(
             qhdr,
@@ -848,7 +861,7 @@ class App(ctk.CTk):
 
         # --- Card C: Virtual Camera Status & Output ---
         vcam_card = self._card(qpanel)
-        vcam_card.pack(fill="x", pady=(0, 10))
+        vcam_card.pack(fill="x", padx=(0, 6), pady=(0, 4))
         self._card_header(vcam_card, "monitor", "虚拟摄像头", badge="NV12 直通")
         vbody = ctk.CTkFrame(vcam_card, fg_color="transparent")
         vbody.pack(fill="x", padx=16, pady=(0, 14))
@@ -912,15 +925,15 @@ class App(ctk.CTk):
         )
         self.repair_btn.grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
-        # --- Quiet Footer Status Strip (subtle inline bar, avoids competing pill clutter) ---
+        # --- Pinned Quiet Footer Status Strip (always visible below scrollable cards) ---
         self.status_pill = ctk.CTkFrame(
-            qpanel,
+            left_col,
             fg_color=C["surface_tonal"],
             corner_radius=10,
             border_width=0,
             border_color=C["outline"],
         )
-        self.status_pill.pack(side="bottom", fill="x")
+        self.status_pill.grid(row=1, column=0, sticky="ew", padx=(6, 20), pady=(8, 0))
         st_inner = ctk.CTkFrame(self.status_pill, fg_color="transparent")
         st_inner.pack(fill="x", padx=11, pady=8)
         self.status_icon_lbl = ctk.CTkLabel(
@@ -2254,12 +2267,29 @@ class App(ctk.CTk):
                 )
         else:
             self.ip_frame.pack(fill="x", before=self.connect_btn)
-            self.hint_label.configure(text="填入手机首页显示的局域网 IP 与端口")
+            self.hint_label.configure(text="填入手机首页显示的 IP、端口与 6 位配对码")
             if not self.receiver.connected:
                 self.connect_btn.configure(
                     text="一键连接（无线）",
                     image=mono_icon("wifi", 16, "#FFFFFF"),
                 )
+        self.after_idle(self._refresh_home_scroll)
+
+    def _refresh_home_scroll(self) -> None:
+        sf = self.__dict__.get("_home_scroll")
+        if sf is None:
+            return
+        try:
+            self.update_idletasks()
+            canvas = getattr(sf, "_parent_canvas", None)
+            if canvas is not None:
+                bbox = canvas.bbox("all")
+                if bbox is not None:
+                    canvas.configure(scrollregion=bbox)
+                    if bbox[3] - bbox[1] <= canvas.winfo_height():
+                        canvas.yview_moveto(0.0)
+        except Exception:
+            pass
 
     def _apply_settings(self) -> None:
         self.host_entry.delete(0, "end")

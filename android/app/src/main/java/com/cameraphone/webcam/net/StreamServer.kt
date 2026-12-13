@@ -53,7 +53,7 @@ class StreamServer(
     private val running = AtomicBoolean(false)
     private val clientRef = AtomicReference<ClientSession?>(null)
     private val pinRandom = SecureRandom()
-    val pairingPin: String = "%06d".format(pinRandom.nextInt(1_000_000))
+    val pairingPin: String = String.format(java.util.Locale.US, "%06d", pinRandom.nextInt(1_000_000))
     private val failedAuthAttempts = AtomicInteger(0)
     @Volatile private var authLockedUntilMs = 0L
     private val pendingAuthCount = AtomicInteger(0)

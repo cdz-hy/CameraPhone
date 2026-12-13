@@ -26,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.Inet4Address
@@ -126,7 +127,7 @@ class StreamService : Service(), StreamServerListener {
             jpegQuality = next.jpegQuality,
             bitrateKbps = next.bitrateKbps
         )
-        _state.value = _state.value.copy(lastRequest = request)
+        _state.update { it.copy(lastRequest = request) }
 
         // Push updated settings back to desktop so UI stays in sync both ways.
         server?.sendSettings(
@@ -151,9 +152,11 @@ class StreamService : Service(), StreamServerListener {
         }
 
         val owner = lifecycleOwnerProvider?.invoke() ?: MainActivityLifecycleOwner.current ?: return
-        _state.value = _state.value.copy(
-            statusMessage = "已应用手机设置 ${request.width}x${request.height}@${request.fps} ${request.codec}"
-        )
+        _state.update {
+            it.copy(
+                statusMessage = "已应用手机设置 ${request.width}x${request.height}@${request.fps} ${request.codec}"
+            )
+        }
         startCamera(request, owner)
     }
 
@@ -165,11 +168,6 @@ class StreamService : Service(), StreamServerListener {
                     val settings = settingsRepository.current()
                     currentSettings = settings
                     startServer(settings)
-                    _state.value = _state.value.copy(
-                        port = settings.port,
-                        localIps = collectLocalIps(),
-                        statusMessage = "等待电脑连接"
-                    )
                 }
             }
             ACTION_STOP -> {
@@ -233,33 +231,41 @@ class StreamService : Service(), StreamServerListener {
                     bitrateKbps = s.bitrateKbps
                 )
             }
-            it.start()
         }
         server = srv
-        _state.value = _state.value.copy(
-            serverRunning = true,
-            streaming = false,
-            port = settings.port,
-            wifiPin = srv.pairingPin,
-            statusMessage = "等待电脑连接（端口 ${settings.port}）"
-        )
+        val ips = collectLocalIps()
+        _state.update {
+            it.copy(
+                serverRunning = true,
+                streaming = false,
+                port = settings.port,
+                localIps = ips,
+                wifiPin = srv.pairingPin,
+                statusMessage = "等待电脑连接（端口 ${settings.port}）"
+            )
+        }
+        srv.start()
     }
 
     override fun onClientConnected(remote: String) {
-        _state.value = _state.value.copy(
-            clientAddress = remote,
-            statusMessage = "已连接 $remote，等待开始推流"
-        )
+        _state.update {
+            it.copy(
+                clientAddress = remote,
+                statusMessage = "已连接 $remote，等待开始推流"
+            )
+        }
     }
 
     override fun onClientDisconnected() {
         stopCameraOnly()
-        _state.value = _state.value.copy(
-            clientAddress = null,
-            streaming = false,
-            measuredFps = 0,
-            statusMessage = "电脑已断开，等待重新连接"
-        )
+        _state.update {
+            it.copy(
+                clientAddress = null,
+                streaming = false,
+                measuredFps = 0,
+                statusMessage = "电脑已断开，等待重新连接"
+            )
+        }
     }
 
     override fun onStartStream(request: StartStreamRequest) {
@@ -267,21 +273,23 @@ class StreamService : Service(), StreamServerListener {
         val controller = CameraSession.ensure(this)
         if (!controller.hasCameraPermission()) {
             server?.rejectStream("相机权限未授予，请在系统设置中允许 CameraPhone 使用相机")
-            _state.value = _state.value.copy(statusMessage = "相机权限未授予")
+            _state.update { it.copy(statusMessage = "相机权限未授予") }
             return
         }
         val owner = lifecycleOwnerProvider?.invoke() ?: MainActivityLifecycleOwner.current
         if (owner == null) {
             server?.rejectStream("无可用界面生命周期，请保持应用在前台")
-            _state.value = _state.value.copy(statusMessage = "无可用界面生命周期")
+            _state.update { it.copy(statusMessage = "无可用界面生命周期") }
             return
         }
         server?.beginStreaming(request.width, request.height, request.fps, request.codec)
-        _state.value = _state.value.copy(
-            streaming = true,
-            lastRequest = request,
-            statusMessage = "推流中 ${request.width}x${request.height}@${request.fps} ${request.codec}"
-        )
+        _state.update {
+            it.copy(
+                streaming = true,
+                lastRequest = request,
+                statusMessage = "推流中 ${request.width}x${request.height}@${request.fps} ${request.codec}"
+            )
+        }
         scope.launch {
             val synced = settingsRepository.current().copy(
                 width = request.width,
@@ -308,11 +316,13 @@ class StreamService : Service(), StreamServerListener {
 
     override fun onStopStream() {
         stopCameraOnly()
-        _state.value = _state.value.copy(
-            streaming = false,
-            measuredFps = 0,
-            statusMessage = "已停止推流，等待指令"
-        )
+        _state.update {
+            it.copy(
+                streaming = false,
+                measuredFps = 0,
+                statusMessage = "已停止推流，等待指令"
+            )
+        }
         releaseWakeLock()
     }
 
@@ -321,7 +331,7 @@ class StreamService : Service(), StreamServerListener {
     }
 
     override fun onLog(message: String) {
-        _state.value = _state.value.copy(statusMessage = message)
+        _state.update { it.copy(statusMessage = message) }
     }
 
     override fun onRemoteSettings(json: JSONObject) {
@@ -362,7 +372,7 @@ class StreamService : Service(), StreamServerListener {
                     flash = next.flash,
                     mirror = next.mirror
                 )
-                _state.value = _state.value.copy(lastRequest = request)
+                _state.update { it.copy(lastRequest = request) }
                 val owner = lifecycleOwnerProvider?.invoke() ?: MainActivityLifecycleOwner.current
                 if (owner != null) {
                     startCamera(request, owner)
@@ -378,7 +388,7 @@ class StreamService : Service(), StreamServerListener {
             server?.sendVideoFrame(pts, w, h, data, codec, keyFrame)
         }
         CameraSession.onFpsChanged = { fps ->
-            _state.value = _state.value.copy(measuredFps = fps)
+            _state.update { it.copy(measuredFps = fps) }
         }
         CameraSession.onStreamSize = { width, height ->
             // The camera can resolve a different size than requested; the client
@@ -387,10 +397,12 @@ class StreamService : Service(), StreamServerListener {
             val current = _state.value.lastRequest
             if (current != null && (current.width != width || current.height != height)) {
                 val corrected = current.copy(width = width, height = height)
-                _state.value = _state.value.copy(
-                    lastRequest = corrected,
-                    statusMessage = "推流中 ${width}x${height}@${current.fps} ${current.codec}"
-                )
+                _state.update {
+                    it.copy(
+                        lastRequest = corrected,
+                        statusMessage = "推流中 ${width}x${height}@${current.fps} ${current.codec}"
+                    )
+                }
             }
         }
         CameraSession.onCameraError = { message ->
@@ -408,10 +420,12 @@ class StreamService : Service(), StreamServerListener {
                 startCamera(softRequest, owner)
             } else {
                 server?.sendError(message)
-                _state.value = _state.value.copy(
-                    streaming = false,
-                    statusMessage = "相机错误: $message"
-                )
+                _state.update {
+                    it.copy(
+                        streaming = false,
+                        statusMessage = "相机错误: $message"
+                    )
+                }
             }
         }
         CameraSession.startStream(owner, request, currentSettings)
