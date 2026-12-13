@@ -23,7 +23,10 @@ desktop/build/
 desktop/camera.ico
 desktop/_ref_icon.png
 CameraPhone-v*.zip
+CameraPhone-v*-win-android/
 android/app/build/
 android/.gradle/
 android/app/release/
 *.dll
+*.exe
+*.apk

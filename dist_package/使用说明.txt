@@ -1,46 +1,45 @@
-CameraPhone 使用说明
-====================
+CameraPhone v1.5.0 使用说明
+===========================
 
-【手机】
-1. 安装 CameraPhone-v1.3.4-release.apk
+【手机端】
+1. 安装 CameraPhone-v1.5.0-release.apk（Android 8.0+）
 2. 打开 App，允许「相机」权限
-3. 点「启动服务」
+3. 点「启动推流服务」（默认 1080P 60FPS 硬件 H.264）
 
-【电脑】
-1. 把 CameraPhoneDesktop.exe 和 CameraPhoneVCam.dll 放在同一个文件夹
-2. 第一次请【右键 → 以管理员身份运行】CameraPhoneDesktop.exe
-   （写入系统注册表，OBS / 腾讯会议才能识别虚拟摄像头）
-3. 选择 USB 或无线，点「一键连接」
+【电脑端】
+1. 运行 CameraPhoneDesktop.exe（支持浅色/深色 MD3 主题，可在左侧导航栏切换监控台/设置/指南）
+2. 首次使用若虚拟摄像头状态提示「仅当前用户 (HKCU)」，点击「管理员修复」完成系统级 DirectShow 注册
+3. 选择「USB 有线」或「无线 Wi-Fi」，点击「一键连接」
 
-【在会议 / 直播软件中使用】
-- 腾讯会议 / OBS / 直播姬中选择：CameraPhone Virtual Camera
-- OBS：来源 → 添加 → 视频采集设备 → 设备选 CameraPhone Virtual Camera
+【在第三方直播 / 会议 / 通话软件中使用】
+摄像头设备统一选择：CameraPhone Virtual Camera
+- OBS Studio：来源 → 添加 →「视频采集设备」→ 设备选择 CameraPhone Virtual Camera
+  （推荐分辨率 1920x1080，帧率 60 FPS，视频格式 NV12 零转换直通）
+- 抖音直播伴侣 / B站直播姬：添加素材 → 摄像头 → 选择 CameraPhone Virtual Camera
+- 腾讯会议 / 钉钉会议 / 飞书会议：设置 → 视频 → 摄像头选择 CameraPhone Virtual Camera
+- 微信 / QQ 视频通话：设置 → 音视频通话 → 摄像头选择 CameraPhone Virtual Camera
 
 【连接方式】
-USB（推荐）：
-  手机打开 USB 调试，数据线连电脑 → 电脑选「USB 数据线」→ 一键连接
-  （电脑需有 adb / Android USB 驱动）
+USB 有线（强烈推荐）：
+  手机开启「USB 调试」，数据线连电脑 → 电脑选「USB 有线」→ 一键连接
+  （全链路 H.264 硬编 + 低延迟解码 + NV12 共享内存事件唤醒直通，1080P 60FPS 流畅清晰）
 
 无线 Wi-Fi：
-  手机和电脑连同一 Wi-Fi → 手机启动服务 → 电脑填手机首页 IP → 一键连接
-  （请只在可信局域网使用；无线无连接密码）
+  手机和电脑连同一 Wi-Fi → 手机启动服务 → 电脑填写首页显示的 IP 与 6 位 Wi-Fi 配对码 → 一键连接
+  （已启用配对码认证与防暴力锁定；仍建议在可信局域网使用，推荐 720p60 或 1080p30）
 
 【常见问题】
-1. OBS 里没有这个摄像头？
-   - 先退出 OBS
-   - 管理员运行一次 CameraPhoneDesktop.exe
-   - 再打开 OBS 添加「视频采集设备」
+1. OBS / 直播姬 / 会议软件中找不到虚拟摄像头？
+   - 点击电脑端「管理员修复」按钮（弹出 UAC 授权写入系统级 HKLM 注册表）
+   - 随后完全退出并重新打开 OBS / 直播姬 / 会议软件即可看到 CameraPhone Virtual Camera
 
 2. 连接失败？
-   - 手机是否已点「启动服务」
-   - USB：是否允许了 USB 调试
-   - 无线：是否同一 Wi-Fi、IP 是否填对
+   - 确认手机端已点击「启动推流服务」
+   - USB：确认手机弹窗已勾选「始终允许此电脑进行 USB 调试」
+   - 无线：确认同一局域网、IP 和端口一致（默认 8888）
 
-3. 画面卡顿？
-   - 优先用 H.264 + USB
-   - 无线建议 720p、画质 60–70
+3. 画面卡顿或延迟？
+   - 优先使用 USB 数据线直连，视频编码保持「硬件 H.264（推荐）」
+   - 电脑端可切换「隐藏预览」或前往「设置」调低预览刷新率上限，虚拟摄像头依然全速 60FPS 输出
 
-4. 点窗口关闭？
-   - 会弹出「最小化 / 退出程序」；最小化后推流继续
-
-版本：1.3.4
+版本：1.5.0

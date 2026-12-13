@@ -20,7 +20,7 @@
 
 | | |
 |--|--|
-| **USB / Wi-Fi** | 数据线一键 `adb forward`，或同一局域网填 IP 直连 |
+| **USB / Wi-Fi** | 数据线一键 `adb forward`，或同一局域网凭 IP + 6 位配对码直连 |
 | **H.264 硬编（推荐）** | 手机 MediaCodec → 电脑 ffmpeg 解码，流畅低延迟 |
 | **MJPEG 兼容** | 无硬编设备可回退软件 JPEG |
 | **系统虚拟摄像头** | 不依赖 OBS，腾讯会议 / OBS / 直播姬可直接选 **CameraPhone Virtual Camera** |
@@ -33,7 +33,7 @@
 
 ### 1. 手机（Android 8.0+）
 
-安装 [CameraPhone-v1.3.4-release.apk](android/app/build/outputs/apk/release/CameraPhone-v1.3.4-release.apk)（或自行构建），允许相机权限，点 **启动服务**。
+安装 [CameraPhone-v1.5.0-release.apk](android/app/build/outputs/apk/release/CameraPhone-v1.5.0-release.apk)（或自行构建），允许相机权限，点 **启动推流服务**。
 
 ### 2. 电脑（Windows 10/11）
 
@@ -109,8 +109,8 @@ Desktop StreamReceiver ──► 预览 UI + NativeVirtualCamera (共享内存)
 
 ## 安全说明
 
-- TCP 推流**无鉴权、无加密**，请只在**可信局域网**使用无线；能用 USB 优先 USB（仅本机 `127.0.0.1`）。
-- 共享内存为本机会话内进程可访问（虚拟摄像头所需）。
+- 无线 Wi-Fi 连接默认启用 **6 位随机配对码**校验与失败锁定保护（USB `adb forward` 走本机 `127.0.0.1` 免密）；TCP 流本身未启用 TLS 加密，仍建议在**可信局域网**使用无线，优先选用 USB 有线。
+- 共享内存采用最小权限 ACL（仅当前用户具备写入权限，OBS / 浏览器等虚拟摄像头客户端仅可只读读取）。
 - 请勿在公网或不受信任网络上开放手机服务端口。
 
 ## 常见问题
